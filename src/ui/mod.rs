@@ -1,0 +1,447 @@
+//! Win32 GUI アプリケーション初期化・メインウィンドウ構築・メッセージループ。
+
+pub mod a11y;
+pub mod actions;
+pub mod controls;
+pub mod dialogs;
+pub mod ffi;
+pub mod helpers;
+pub mod layout;
+pub mod state;
+pub mod theme;
+pub mod wndproc;
+
+use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotStore, resolve_data_dir};
+
+use controls::{
+    IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FROM_CURRENT,
+    IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER, IDC_EDIT_CURRENT,
+    IDC_LBL_ADAPTER, IDC_LIST_PROFILES, IDC_STATUSBAR, build_main_menu,
+};
+use ffi::{
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, COINIT_APARTMENTTHREADED,
+    COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CoInitializeEx, CoUninitialize, CreateWindowExW,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DispatchMessageW, EM_SETLIMITTEXT, ES_AUTOVSCROLL,
+    ES_LEFT, ES_MULTILINE, ES_READONLY, GetFocus, GetKeyState, GetMessageW, GetModuleHandleW,
+    GetMonitorInfoW, HWND, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, IDC_ARROW, IDI_APPLICATION,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx, IsDialogMessageW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    LVCF_FMT, LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES,
+    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LoadCursorW, LoadIconW, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MSG, MonitorFromWindow, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT,
+    SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW, SetDefaultDllDirectories, SetFocus,
+    SetProcessDpiAwarenessContext, ShowWindow, TranslateMessage, UpdateWindow, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SETFONT,
+    WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+};
+use helpers::{get_window_dpi, scale_dpi, set_sound_enabled, to_wide};
+use state::{AppState, set_app_state, with_state};
+use theme::{apply_explorer_theme, create_ui_font};
+use wndproc::{main_wnd_proc, relayout};
+
+const MAIN_WINDOW_CLASS: &str = "NetProfileMainWindowClass";
+
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: 初期化成功時のみ対で CoUninitialize を呼ぶ。
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// プログラム開始直後のセキュリティ・DPI 初期化。
+pub fn init_process_security_and_dpi() {
+    // SAFETY: プロセス初期化時に DLL 検索パス制限と PerMonitorV2 DPI を有効化する。
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+pub fn run_app() -> Result<(), String> {
+    // SAFETY: COM STA 初期化と Common Controls 初期化。
+    let _com = unsafe {
+        let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        ComGuard(hr >= 0)
+    };
+    unsafe {
+        let icc = INITCOMMONCONTROLSEX {
+            dw_size: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dw_icc: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES,
+        };
+        InitCommonControlsEx(&raw const icc);
+    }
+
+    let (data_dir, is_fallback_dir) = resolve_data_dir();
+    let config = AppConfig::load_from_path(&data_dir.join("config.ini"));
+    let (store, _diag) = ProfileStore::load_from_path(&data_dir.join("profiles.ini"));
+    let last_snapshot = SnapshotStore::load_from_path(&data_dir.join("last_snapshot.ini"));
+    set_sound_enabled(config.sound_enabled);
+
+    let cls = to_wide(MAIN_WINDOW_CLASS);
+    // SAFETY: メインウィンドウクラスの登録。
+    let hinst = unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSEXW {
+            cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfn_wnd_proc: Some(main_wnd_proc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: LoadIconW(0, IDI_APPLICATION as *const u16),
+            h_cursor: LoadCursorW(0, IDC_ARROW as *const u16),
+            hbr_background: (COLOR_BTNFACE + 1) as isize,
+            lpsz_menu_name: std::ptr::null(),
+            lpsz_class_name: cls.as_ptr(),
+            h_icon_sm: 0,
+        };
+        if RegisterClassExW(&raw const wc) == 0 {
+            return Err("メインウィンドウクラスの登録に失敗しました。".to_string());
+        }
+        hinst
+    };
+
+    let init_w = config.window_width;
+    let init_h = config.window_height;
+    let title_w = to_wide(if helpers::is_elevated_admin() {
+        "NetProfile [管理者]"
+    } else {
+        "NetProfile"
+    });
+
+    // SAFETY: メインウィンドウ生成。
+    let hwnd_main = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title_w.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            0,
+            0,
+            init_w,
+            init_h,
+            0,
+            0,
+            hinst,
+            std::ptr::null_mut(),
+        )
+    };
+    if hwnd_main == 0 {
+        return Err("メインウィンドウの生成に失敗しました。".to_string());
+    }
+
+    // モニター作業領域中央へ配置
+    // SAFETY: ワークエリア中央にクランプ配置。
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd_main, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if hmon != 0 && GetMonitorInfoW(hmon, &raw mut mi) != 0 {
+            let work = mi.rc_work;
+            let w = init_w.min(work.right - work.left);
+            let h = init_h.min(work.bottom - work.top);
+            let x = work.left + ((work.right - work.left) - w) / 2;
+            let y = work.top + ((work.bottom - work.top) - h) / 2;
+            ffi::MoveWindow(hwnd_main, x, y, w, h, 0);
+        }
+    }
+
+    let dpi = get_window_dpi(hwnd_main);
+    let hmenu = build_main_menu(hwnd_main);
+    let hfont = create_ui_font(dpi);
+    let maximized = config.window_maximized;
+
+    let mut state = AppState::new_initial(
+        hwnd_main,
+        hmenu,
+        hfont,
+        dpi,
+        data_dir,
+        is_fallback_dir,
+        config,
+        store,
+        last_snapshot,
+    );
+    create_child_controls(&mut state, hinst);
+    relayout(&state);
+    set_app_state(state);
+
+    // 初期データ読込とフォーカス設定
+    actions::refresh_adapters(false);
+    with_state(|s| {
+        helpers::set_window_text(s.hwnd_main, &s.format_window_title());
+        // SAFETY: 起動直後にプロファイル一覧へ初期フォーカス設定。
+        unsafe {
+            ShowWindow(
+                s.hwnd_main,
+                if maximized {
+                    SW_SHOWMAXIMIZED
+                } else {
+                    SW_SHOWNORMAL
+                },
+            );
+            UpdateWindow(s.hwnd_main);
+            SetFocus(s.hwnd_list_profiles);
+        }
+    });
+
+    // メッセージループ（先行キーボードショートカット＋IsDialogMessageW）
+    // SAFETY: 標準 Win32 メッセージループ。
+    unsafe {
+        let mut msg = MSG::default();
+        while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
+            if handle_pre_translate_key(&msg) {
+                continue;
+            }
+            if IsDialogMessageW(hwnd_main, &raw mut msg) == 0 {
+                TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn create_child_controls(state: &mut AppState, hinst: isize) {
+    let make = |class: &str, text: &str, style: u32, ex: u32, id: usize| -> HWND {
+        let cls = to_wide(class);
+        let txt = to_wide(text);
+        // SAFETY: メインウィンドウ上に子コントロールを生成。
+        unsafe {
+            let h = CreateWindowExW(
+                ex,
+                cls.as_ptr(),
+                txt.as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                0,
+                0,
+                100,
+                24,
+                state.hwnd_main,
+                id as isize,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            if h != 0 && state.hfont != 0 {
+                SendMessageW(h, WM_SETFONT, state.hfont as usize, 0);
+            }
+            h
+        }
+    };
+
+    state.hwnd_lbl_adapter = make(
+        "STATIC",
+        "対象ネットワークアダプタ(&I):",
+        SS_LEFT,
+        0,
+        IDC_LBL_ADAPTER,
+    );
+    state.hwnd_combo_adapter = make(
+        "COMBOBOX",
+        "",
+        CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+        0,
+        IDC_COMBO_ADAPTER,
+    );
+    state.hwnd_btn_refresh = make(
+        "BUTTON",
+        "更新(&R)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_REFRESH,
+    );
+    state.hwnd_edit_current = make(
+        "EDIT",
+        "",
+        ES_LEFT | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
+        WS_EX_CLIENTEDGE,
+        IDC_EDIT_CURRENT,
+    );
+    // SAFETY: 読み取り専用 EDIT の 32KB 制限解除。
+    unsafe {
+        SendMessageW(state.hwnd_edit_current, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0);
+    }
+
+    state.hwnd_list_profiles = make(
+        "SysListView32",
+        "",
+        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
+        WS_EX_CLIENTEDGE,
+        IDC_LIST_PROFILES,
+    );
+    apply_explorer_theme(state.hwnd_list_profiles);
+    // SAFETY: ListView 拡張スタイルおよび 5 列ヘッダー追加。
+    unsafe {
+        let ex_lv = LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER;
+        SendMessageW(
+            state.hwnd_list_profiles,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            ex_lv,
+            ex_lv as isize,
+        );
+        let cols = [
+            ("プロファイル名", 160),
+            ("IPv4 設定", 210),
+            ("IPv6 設定", 190),
+            ("紐付けアダプタ", 140),
+            ("メモ", 160),
+        ];
+        for (i, (title, w)) in cols.iter().enumerate() {
+            let mut title_w = to_wide(title);
+            let mut col = LVCOLUMNW {
+                mask: LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
+                fmt: LVCFMT_LEFT,
+                cx: scale_dpi(*w, state.dpi),
+                psz_text: title_w.as_mut_ptr(),
+                i_sub_item: i as i32,
+                ..Default::default()
+            };
+            SendMessageW(
+                state.hwnd_list_profiles,
+                LVM_INSERTCOLUMNW,
+                i,
+                (&raw mut col) as isize,
+            );
+        }
+    }
+
+    state.hwnd_btn_apply = make(
+        "BUTTON",
+        "適用(&A)",
+        BS_DEFPUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_APPLY,
+    );
+    state.hwnd_btn_new = make(
+        "BUTTON",
+        "新規(&N)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_NEW,
+    );
+    state.hwnd_btn_from_current = make(
+        "BUTTON",
+        "現在値から作成(&C)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_FROM_CURRENT,
+    );
+    state.hwnd_btn_edit = make(
+        "BUTTON",
+        "編集(&E)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_EDIT,
+    );
+    state.hwnd_btn_duplicate = make(
+        "BUTTON",
+        "複製(&D)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_DUPLICATE,
+    );
+    state.hwnd_btn_delete = make(
+        "BUTTON",
+        "削除(&X)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_DELETE,
+    );
+    state.hwnd_btn_restore = make(
+        "BUTTON",
+        "直前へ戻す(&Z)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_RESTORE,
+    );
+    state.hwnd_status = make("msctls_statusbar32", "", SBARS_SIZEGRIP, 0, IDC_STATUSBAR);
+}
+
+/// 先行キーボードショートカット処理。
+/// 仕様書 §7.1 準拠: `Enter` 適用および `Alt+Up`/`Alt+Down`・`Delete` は
+/// メイン `SysListView32` フォーカス時のみ発火させ、ボタンやコンボ操作を阻害しない。
+fn handle_pre_translate_key(msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+        return false;
+    }
+
+    let (is_busy, list_hwnd) =
+        with_state(|s| (s.is_busy, s.hwnd_list_profiles)).unwrap_or((true, 0));
+    if is_busy {
+        return false;
+    }
+
+    // SAFETY: 修飾キーと現在フォーカス取得。
+    let (ctrl, shift, alt, focus) = unsafe {
+        (
+            GetKeyState(VK_CONTROL) < 0,
+            GetKeyState(VK_SHIFT) < 0,
+            GetKeyState(VK_MENU) < 0,
+            GetFocus(),
+        )
+    };
+    let on_list = focus == list_hwnd && list_hwnd != 0;
+
+    // AltGr (Ctrl+Alt) 誤爆防止
+    if ctrl && alt {
+        return false;
+    }
+
+    match msg.wparam {
+        VK_F5 if !ctrl && !alt && !shift => {
+            actions::refresh_adapters(true);
+            true
+        }
+        VK_F2 if !ctrl && !alt && !shift => {
+            actions::action_edit_profile();
+            true
+        }
+        VK_RETURN if on_list && !ctrl && !alt && !shift => {
+            actions::action_apply_selected_profile();
+            true
+        }
+        VK_DELETE if on_list && !ctrl && !alt && !shift => {
+            actions::action_delete_profile();
+            true
+        }
+        VK_UP if on_list && alt && !ctrl && !shift => {
+            actions::action_move_profile(true);
+            true
+        }
+        VK_DOWN if on_list && alt && !ctrl && !shift => {
+            actions::action_move_profile(false);
+            true
+        }
+        0x4E if ctrl && !alt && !shift => {
+            // Ctrl+N
+            actions::action_new_profile(false);
+            true
+        }
+        0x4E if ctrl && shift && !alt => {
+            // Ctrl+Shift+N
+            actions::action_new_profile(true);
+            true
+        }
+        0x44 if ctrl && !alt && !shift => {
+            // Ctrl+D
+            actions::action_duplicate_profile();
+            true
+        }
+        0x5A if ctrl && !alt && !shift => {
+            // Ctrl+Z
+            actions::action_restore_last_snapshot();
+            true
+        }
+        _ => false,
+    }
+}

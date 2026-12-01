@@ -1,0 +1,340 @@
+//! メイン UI 状態（`APP_STATE`）および `RefCell` 再入安全アクセサ・借用解放後モーダル定義。
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+
+use netprofile_lib::config::{AppConfig, ProfileStore};
+use netprofile_lib::model::{ApplyReport, ApplyStepProgress, NetworkAdapterInfo, SnapshotRecord};
+
+use super::a11y::notify_screen_reader;
+use super::controls::sync_menu_states;
+use super::ffi::{
+    DeleteObject, EnableWindow, GetFocus, HFONT, HMENU, HWND, LVM_GETNEXTITEM, LVNI_SELECTED,
+    SB_SETTEXTW, SendMessageW, SetFocus, UINT, WM_SETFONT,
+};
+use super::helpers::{is_elevated_admin, show_message_box, to_wide};
+use super::theme::create_ui_font;
+
+/// バックグラウンド適用スレッドからの通知イベント。
+pub enum WorkerUiEvent {
+    Progress(ApplyStepProgress),
+    Done(super::helpers::WorkerLaunchOutcome),
+}
+
+/// `APP_STATE` 借用解放後に表示すべきモーダル指示（再入パニック防止）。
+pub enum PendingModal {
+    Message {
+        hwnd: HWND,
+        title: String,
+        body: String,
+        flags: UINT,
+    },
+}
+
+pub fn show_pending_modal(modal: PendingModal) {
+    match modal {
+        PendingModal::Message {
+            hwnd,
+            title,
+            body,
+            flags,
+        } => {
+            show_message_box(hwnd, &title, &body, flags);
+        }
+    }
+}
+
+pub struct AppState {
+    pub hwnd_main: HWND,
+    pub hmenu: HMENU,
+    pub hfont: HFONT,
+    pub dpi: u32,
+    pub is_admin: bool,
+    pub data_dir: PathBuf,
+    pub is_fallback_dir: bool,
+    pub config: AppConfig,
+    pub store: ProfileStore,
+    pub last_snapshot: Option<SnapshotRecord>,
+    pub adapters: Vec<NetworkAdapterInfo>,
+    pub selected_adapter_idx: Option<usize>,
+    pub is_busy: bool,
+    pub worker_rx: Option<Receiver<WorkerUiEvent>>,
+    pub last_status_left: String,
+
+    // 子コントロールハンドル
+    pub hwnd_lbl_adapter: HWND,
+    pub hwnd_combo_adapter: HWND,
+    pub hwnd_btn_refresh: HWND,
+    pub hwnd_edit_current: HWND,
+    pub hwnd_list_profiles: HWND,
+    pub hwnd_btn_apply: HWND,
+    pub hwnd_btn_new: HWND,
+    pub hwnd_btn_from_current: HWND,
+    pub hwnd_btn_edit: HWND,
+    pub hwnd_btn_duplicate: HWND,
+    pub hwnd_btn_delete: HWND,
+    pub hwnd_btn_restore: HWND,
+    pub hwnd_status: HWND,
+}
+
+impl AppState {
+    pub fn config_path(&self) -> PathBuf {
+        self.data_dir.join("config.ini")
+    }
+
+    pub fn profiles_path(&self) -> PathBuf {
+        self.data_dir.join("profiles.ini")
+    }
+
+    pub fn snapshot_path(&self) -> PathBuf {
+        self.data_dir.join("last_snapshot.ini")
+    }
+
+    pub fn selected_adapter(&self) -> Option<&NetworkAdapterInfo> {
+        self.selected_adapter_idx.and_then(|i| self.adapters.get(i))
+    }
+
+    pub fn selected_profile_index(&self) -> Option<usize> {
+        if self.hwnd_list_profiles == 0 {
+            return None;
+        }
+        // SAFETY: ListView の選択行インデックスを取得。
+        let idx = unsafe {
+            SendMessageW(
+                self.hwnd_list_profiles,
+                LVM_GETNEXTITEM,
+                usize::MAX,
+                LVNI_SELECTED as isize,
+            )
+        };
+        if idx >= 0 && (idx as usize) < self.store.profiles.len() {
+            Some(idx as usize)
+        } else {
+            None
+        }
+    }
+
+    /// ステータスバー左ペインを更新し、必要に応じて UIA 読み上げを発行する。
+    pub fn set_status(&mut self, text: &str, announce_uia: bool) {
+        if self.last_status_left != text {
+            self.last_status_left = text.to_string();
+            let w = to_wide(text);
+            // SAFETY: StatusBar パーツ 0 にテキスト設定。
+            unsafe {
+                SendMessageW(self.hwnd_status, SB_SETTEXTW, 0, w.as_ptr() as isize);
+            }
+        }
+        if announce_uia {
+            notify_screen_reader(self.hwnd_main, text);
+        }
+    }
+
+    /// ステータスバー右ペイン（件数・管理者状態・処理状態）を更新する。
+    pub fn update_status_right(&self) {
+        let admin_str = if self.is_admin { "管理者" } else { "標準" };
+        let busy_str = if self.is_busy { " / 処理中" } else { "" };
+        let fb_str = if self.is_fallback_dir {
+            " / LocalAppData"
+        } else {
+            ""
+        };
+        let text = format!(
+            "プロファイル: {} 件 | 権限: {}{}{}",
+            self.store.profiles.len(),
+            admin_str,
+            busy_str,
+            fb_str
+        );
+        let w = to_wide(&text);
+        // SAFETY: StatusBar パーツ 1 にテキスト設定。
+        unsafe {
+            SendMessageW(self.hwnd_status, SB_SETTEXTW, 1, w.as_ptr() as isize);
+        }
+    }
+
+    /// ボタンおよびメニューの有効・チェック状態を同期する（無効化前のフォーカス退避を含む）。
+    pub fn sync_controls_and_menu(&self) {
+        let has_adapter = self.selected_adapter().is_some();
+        let sel = self.selected_profile_index();
+        let has_sel = sel.is_some();
+        let can_up = sel.is_some_and(|i| i > 0);
+        let can_down = sel.is_some_and(|i| i + 1 < self.store.profiles.len());
+        let has_snap = self.last_snapshot.is_some();
+
+        let items = [
+            (self.hwnd_combo_adapter, !self.is_busy),
+            (self.hwnd_btn_refresh, !self.is_busy),
+            (self.hwnd_btn_apply, !self.is_busy && has_adapter && has_sel),
+            (self.hwnd_btn_new, !self.is_busy),
+            (self.hwnd_btn_from_current, !self.is_busy && has_adapter),
+            (self.hwnd_btn_edit, !self.is_busy && has_sel),
+            (self.hwnd_btn_duplicate, !self.is_busy && has_sel),
+            (self.hwnd_btn_delete, !self.is_busy && has_sel),
+            (self.hwnd_btn_restore, !self.is_busy && has_snap),
+        ];
+
+        // SAFETY: 無効化されるコントロールにフォーカスがある場合、直前にリストビューへ退避する。
+        unsafe {
+            let focused = GetFocus();
+            for (hwnd, enable) in items {
+                if hwnd == 0 {
+                    continue;
+                }
+                if !enable && focused == hwnd && self.hwnd_list_profiles != 0 {
+                    SetFocus(self.hwnd_list_profiles);
+                }
+                EnableWindow(hwnd, if enable { 1 } else { 0 });
+            }
+        }
+
+        sync_menu_states(
+            self.hmenu,
+            self.is_busy,
+            has_adapter,
+            has_sel,
+            can_up,
+            can_down,
+            has_snap,
+            self.config.show_all_adapters,
+            self.config.sound_enabled,
+            self.config.confirm_before_apply,
+        );
+        self.update_status_right();
+    }
+
+    /// 全子コントロールの一覧ハンドルを返す（フォント更新用）。
+    pub fn all_child_hwnds(&self) -> [HWND; 13] {
+        [
+            self.hwnd_lbl_adapter,
+            self.hwnd_combo_adapter,
+            self.hwnd_btn_refresh,
+            self.hwnd_edit_current,
+            self.hwnd_list_profiles,
+            self.hwnd_btn_apply,
+            self.hwnd_btn_new,
+            self.hwnd_btn_from_current,
+            self.hwnd_btn_edit,
+            self.hwnd_btn_duplicate,
+            self.hwnd_btn_delete,
+            self.hwnd_btn_restore,
+            self.hwnd_status,
+        ]
+    }
+
+    /// DPI 変更時に新フォントを全コントロールへ適用してから旧フォントを破棄する（win32-rust-gui.md §9 準拠）。
+    pub fn on_dpi_changed(&mut self, new_dpi: u32) {
+        self.dpi = new_dpi;
+        let new_font = create_ui_font(new_dpi);
+        if new_font != 0 {
+            let old_font = self.hfont;
+            self.hfont = new_font;
+            // SAFETY: 先に全子コントロールへ新フォントを割り当ててから旧フォントを DeleteObject する。
+            unsafe {
+                for hwnd in self.all_child_hwnds() {
+                    if hwnd != 0 {
+                        SendMessageW(hwnd, WM_SETFONT, new_font as usize, 1);
+                    }
+                }
+                if old_font != 0 {
+                    DeleteObject(old_font);
+                }
+            }
+        }
+    }
+
+    pub fn format_window_title(&self) -> String {
+        if self.is_admin {
+            "NetProfile [管理者]".to_string()
+        } else {
+            "NetProfile".to_string()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_initial(
+        hwnd_main: HWND,
+        hmenu: HMENU,
+        hfont: HFONT,
+        dpi: u32,
+        data_dir: PathBuf,
+        is_fallback_dir: bool,
+        config: AppConfig,
+        store: ProfileStore,
+        last_snapshot: Option<SnapshotRecord>,
+    ) -> Self {
+        Self {
+            hwnd_main,
+            hmenu,
+            hfont,
+            dpi,
+            is_admin: is_elevated_admin(),
+            data_dir,
+            is_fallback_dir,
+            config,
+            store,
+            last_snapshot,
+            adapters: Vec::new(),
+            selected_adapter_idx: None,
+            is_busy: false,
+            worker_rx: None,
+            last_status_left: String::new(),
+            hwnd_lbl_adapter: 0,
+            hwnd_combo_adapter: 0,
+            hwnd_btn_refresh: 0,
+            hwnd_edit_current: 0,
+            hwnd_list_profiles: 0,
+            hwnd_btn_apply: 0,
+            hwnd_btn_new: 0,
+            hwnd_btn_from_current: 0,
+            hwnd_btn_edit: 0,
+            hwnd_btn_duplicate: 0,
+            hwnd_btn_delete: 0,
+            hwnd_btn_restore: 0,
+            hwnd_status: 0,
+        }
+    }
+
+    pub fn save_config_silently(&self) {
+        let _ = self.config.save_to_path(&self.config_path());
+    }
+
+    pub fn format_apply_report_body(report: &ApplyReport) -> String {
+        let mut out = report.summary.clone();
+        if !report.details.is_empty() {
+            out.push_str("\r\n\r\n詳細:\r\n");
+            for line in &report.details {
+                out.push_str("- ");
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
+        }
+        out
+    }
+}
+
+thread_local! {
+    static APP_STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+pub fn set_app_state(state: AppState) {
+    APP_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(state);
+    });
+}
+
+pub fn take_app_state() -> Option<AppState> {
+    APP_STATE.with(|cell| cell.borrow_mut().take())
+}
+
+pub fn with_state<R>(f: impl FnOnce(&AppState) -> R) -> Option<R> {
+    APP_STATE.with(|cell| cell.try_borrow().ok().and_then(|g| g.as_ref().map(f)))
+}
+
+pub fn with_state_mut<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    APP_STATE.with(|cell| {
+        cell.try_borrow_mut()
+            .ok()
+            .and_then(|mut g| g.as_mut().map(f))
+    })
+}

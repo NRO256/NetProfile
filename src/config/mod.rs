@@ -6,7 +6,7 @@ pub mod app_config;
 pub mod profile_store;
 
 pub use app_config::AppConfig;
-pub use profile_store::{ProfileStore, SnapshotStore};
+pub use profile_store::{ProfileStore, SnapshotStore, profile_from_adapter};
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
