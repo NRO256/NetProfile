@@ -19,11 +19,13 @@ fn main() {
         .join("netprofile-apply.manifest");
 
     println!("cargo:rustc-link-arg-bin=netprofile=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bin=netprofile=/MANIFESTUAC:NO");
     println!(
         "cargo:rustc-link-arg-bin=netprofile=/MANIFESTINPUT:{}",
         ui_manifest.display()
     );
     println!("cargo:rustc-link-arg-bin=netprofile-apply=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bin=netprofile-apply=/MANIFESTUAC:NO");
     println!(
         "cargo:rustc-link-arg-bin=netprofile-apply=/MANIFESTINPUT:{}",
         apply_manifest.display()
