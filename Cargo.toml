@@ -1,0 +1,32 @@
+[package]
+name = "netprofile"
+version = "0.1.0"
+authors = ["NRO / Antigravity"]
+edition = "2024"
+description = "NetProfile - Windows IPv4/IPv6 Network Profile Switcher"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/NRO256/NetProfile"
+keywords = ["network", "ip", "profile", "windows", "win32"]
+categories = ["os::windows-apis", "network-programming"]
+
+[lib]
+name = "netprofile_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "netprofile"
+path = "src/main.rs"
+
+[[bin]]
+name = "netprofile-apply"
+path = "src/bin/netprofile_apply.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true

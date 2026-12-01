@@ -1,0 +1,14 @@
+/target/
+/docs/
+*.exe
+*.pdb
+*.log
+*.ini
+*.tmp
+*.bak
+*.zip
+config.json
+cache/
+x_post.txt
+Thumbs.db
+.DS_Store
