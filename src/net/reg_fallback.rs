@@ -59,47 +59,12 @@ pub fn enrich_disconnected_adapter(adapter: &mut NetworkAdapterInfo) {
         adapter.adapter_guid
     );
     if let Some(key) = open_hklm_read(&v4_subkey) {
-        let mut enriched = false;
-        if let Some(enable_dhcp) = read_dword(key.0, "EnableDHCP") {
-            adapter.ipv4_dhcp_enabled = enable_dhcp != 0;
-            enriched = true;
-        }
-        if !adapter.ipv4_dhcp_enabled && adapter.ipv4_addresses.is_empty() {
-            let ips = read_multi_sz(key.0, "IPAddress");
-            let masks = read_multi_sz(key.0, "SubnetMask");
-            for (ip_s, mask_s) in ips.iter().zip(masks.iter()) {
-                if let (Ok(ip), Ok(mask)) = (ip_s.parse::<Ipv4Addr>(), mask_s.parse::<Ipv4Addr>())
-                    && let Some(prefix) = ipv4_mask_to_prefix(mask)
-                    && !ip.is_unspecified()
-                {
-                    adapter.ipv4_addresses.push((ip, prefix));
-                    enriched = true;
-                }
-            }
-        }
-        if adapter.ipv4_gateways.is_empty() {
-            for gw_s in read_multi_sz(key.0, "DefaultGateway") {
-                if let Ok(gw) = gw_s.parse::<Ipv4Addr>()
-                    && !gw.is_unspecified()
-                {
-                    adapter.ipv4_gateways.push(gw);
-                    enriched = true;
-                }
-            }
-        }
-        if adapter.ipv4_dns_servers.is_empty()
-            && let Some(ns) = read_sz(key.0, "NameServer")
-        {
-            for tok in ns.split([',', ' ']) {
-                if let Ok(dns) = tok.trim().parse::<Ipv4Addr>()
-                    && !dns.is_unspecified()
-                {
-                    adapter.ipv4_dns_servers.push(dns);
-                    enriched = true;
-                }
-            }
-        }
-        if enriched {
+        let enable_dhcp = read_dword(key.0, "EnableDHCP");
+        let ips = read_multi_sz(key.0, "IPAddress");
+        let masks = read_multi_sz(key.0, "SubnetMask");
+        let gateways = read_multi_sz(key.0, "DefaultGateway");
+        let ns = read_sz(key.0, "NameServer");
+        if apply_v4_registry_values(adapter, enable_dhcp, &ips, &masks, &gateways, ns.as_deref()) {
             adapter.from_offline_store = true;
         }
     }
@@ -108,19 +73,92 @@ pub fn enrich_disconnected_adapter(adapter: &mut NetworkAdapterInfo) {
         r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\{}",
         adapter.adapter_guid
     );
-    if let Some(key) = open_hklm_read(&v6_subkey)
-        && adapter.ipv6_dns_servers.is_empty()
-        && let Some(ns) = read_sz(key.0, "NameServer")
+    if let Some(key) = open_hklm_read(&v6_subkey) {
+        let ns = read_sz(key.0, "NameServer");
+        if apply_v6_registry_values(adapter, ns.as_deref()) {
+            adapter.from_offline_store = true;
+        }
+    }
+}
+
+fn apply_v4_registry_values(
+    adapter: &mut NetworkAdapterInfo,
+    enable_dhcp: Option<u32>,
+    ips: &[String],
+    masks: &[String],
+    gateways: &[String],
+    name_server: Option<&str>,
+) -> bool {
+    let mut enriched = false;
+    if let Some(v) = enable_dhcp {
+        adapter.ipv4_dhcp_enabled = v != 0;
+        enriched = true;
+    }
+    // 切断時に Windows が APIPA (169.254.x.x) のみ残す場合もレジストリの静的 IP を優先補完する
+    let should_fill_static_v4 = !adapter.ipv4_dhcp_enabled
+        && (adapter.ipv4_addresses.is_empty()
+            || adapter
+                .ipv4_addresses
+                .iter()
+                .all(|(ip, _)| ip.is_link_local()));
+    if should_fill_static_v4 {
+        let mut parsed = Vec::new();
+        for (ip_s, mask_s) in ips.iter().zip(masks.iter()) {
+            if let (Ok(ip), Ok(mask)) = (ip_s.parse::<Ipv4Addr>(), mask_s.parse::<Ipv4Addr>())
+                && let Some(prefix) = ipv4_mask_to_prefix(mask)
+                && (1..=30).contains(&prefix)
+                && !ip.is_unspecified()
+            {
+                parsed.push((ip, prefix));
+            }
+        }
+        if !parsed.is_empty() {
+            adapter.ipv4_addresses = parsed;
+            enriched = true;
+        }
+    }
+    if adapter.ipv4_gateways.is_empty() {
+        for gw_s in gateways {
+            if let Ok(gw) = gw_s.parse::<Ipv4Addr>()
+                && !gw.is_unspecified()
+            {
+                adapter.ipv4_gateways.push(gw);
+                enriched = true;
+            }
+        }
+    }
+    if adapter.ipv4_dns_servers.is_empty()
+        && let Some(ns) = name_server
+    {
+        for tok in ns.split([',', ' ']) {
+            if let Ok(dns) = tok.trim().parse::<Ipv4Addr>()
+                && !dns.is_unspecified()
+            {
+                adapter.ipv4_dns_servers.push(dns);
+                enriched = true;
+            }
+        }
+    }
+    enriched
+}
+
+/// Windows の IPv6 静的アドレス／ゲートウェイ構成は NetIO 永続ストア側に保持され、
+/// `Tcpip6\Parameters\Interfaces\{GUID}` レジストリキーには格納されないため `NameServer` のみを補完する。
+fn apply_v6_registry_values(adapter: &mut NetworkAdapterInfo, name_server: Option<&str>) -> bool {
+    let mut enriched = false;
+    if adapter.ipv6_dns_servers.is_empty()
+        && let Some(ns) = name_server
     {
         for tok in ns.split([',', ' ']) {
             if let Ok(dns) = tok.trim().parse::<Ipv6Addr>()
                 && !dns.is_unspecified()
             {
                 adapter.ipv6_dns_servers.push(dns);
-                adapter.from_offline_store = true;
+                enriched = true;
             }
         }
     }
+    enriched
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -280,5 +318,78 @@ fn read_multi_sz(hkey: isize, name: &str) -> Vec<String> {
             .filter(|slice| !slice.is_empty())
             .map(String::from_utf16_lossy)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blank_adapter() -> NetworkAdapterInfo {
+        NetworkAdapterInfo {
+            interface_index: 10,
+            ipv6_interface_index: 10,
+            interface_luid: 1,
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".to_string(),
+            friendly_name: "NIC".to_string(),
+            description: "Mock".to_string(),
+            if_type: 6,
+            oper_up: false,
+            ipv4_dhcp_enabled: true,
+            ipv4_addresses: Vec::new(),
+            ipv4_gateways: Vec::new(),
+            ipv4_dns_servers: Vec::new(),
+            ipv6_addresses: Vec::new(),
+            ipv6_link_local: Vec::new(),
+            ipv6_gateways: Vec::new(),
+            ipv6_dns_servers: Vec::new(),
+            from_offline_store: false,
+        }
+    }
+
+    #[test]
+    fn test_apply_v4_registry_values_replaces_apipa_and_filters_invalid() {
+        let mut adapter = blank_adapter();
+        adapter.ipv4_addresses = vec![(Ipv4Addr::new(169, 254, 10, 20), 16)];
+        let changed = apply_v4_registry_values(
+            &mut adapter,
+            Some(0),
+            &["0.0.0.0".into(), "192.168.10.50".into(), "10.0.0.2".into()],
+            &[
+                "255.255.255.0".into(),
+                "255.255.255.0".into(),
+                "255.255.255.255".into(),
+            ],
+            &["0.0.0.0".into(), "192.168.10.1".into()],
+            Some("1.1.1.1, 8.8.8.8"),
+        );
+        assert!(changed);
+        assert!(!adapter.ipv4_dhcp_enabled);
+        assert_eq!(
+            adapter.ipv4_addresses,
+            vec![(Ipv4Addr::new(192, 168, 10, 50), 24)]
+        );
+        assert_eq!(adapter.ipv4_gateways, vec![Ipv4Addr::new(192, 168, 10, 1)]);
+        assert_eq!(
+            adapter.ipv4_dns_servers,
+            vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)]
+        );
+    }
+
+    #[test]
+    fn test_apply_v6_registry_values_parses_dns_list() {
+        let mut adapter = blank_adapter();
+        let changed = apply_v6_registry_values(
+            &mut adapter,
+            Some("::, 2001:4860:4860::8888 2606:4700:4700::1111"),
+        );
+        assert!(changed);
+        assert_eq!(
+            adapter.ipv6_dns_servers,
+            vec![
+                "2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap(),
+                "2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap(),
+            ]
+        );
     }
 }

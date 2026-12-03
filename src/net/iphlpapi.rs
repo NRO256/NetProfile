@@ -19,6 +19,7 @@ const GAA_FLAG_INCLUDE_GATEWAYS: u32 = 0x0080;
 
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_BUFFER_OVERFLOW: u32 = 111;
+const ERROR_NO_DATA: u32 = 232;
 
 const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
@@ -142,11 +143,13 @@ pub fn list_adapters_runtime(include_all: bool) -> Result<Vec<NetworkAdapterInfo
     #[cfg(windows)]
     {
         let flags = GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS;
-        let mut buf_len: u32 = 32 * 1024;
-        let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
+        let word_bytes = std::mem::size_of::<u64>();
+        let mut buf: Vec<u64> = vec![0u64; (32 * 1024usize).div_ceil(word_bytes)];
+        let mut buf_len: u32 = (buf.len() * word_bytes) as u32;
+        let mut succeeded = false;
 
         for _ in 0..4 {
-            // SAFETY: buf は buf_len バイト確保されており、アライメント確認用に先頭ポインタを渡す。
+            // SAFETY: Vec<u64> により 8 バイト境界アライメントを保証したまま GetAdaptersAddresses を呼び出す。
             let rc = unsafe {
                 GetAdaptersAddresses(
                     AF_UNSPEC,
@@ -157,15 +160,30 @@ pub fn list_adapters_runtime(include_all: bool) -> Result<Vec<NetworkAdapterInfo
                 )
             };
             if rc == ERROR_SUCCESS {
+                succeeded = true;
                 break;
             }
+            if rc == ERROR_NO_DATA {
+                return Ok(Vec::new());
+            }
             if rc == ERROR_BUFFER_OVERFLOW {
-                buf.resize(buf_len as usize, 0);
+                let words = (buf_len as usize).div_ceil(word_bytes).max(1);
+                buf.resize(words, 0);
+                buf_len = (buf.len() * word_bytes) as u32;
                 continue;
             }
             return Err(NetError::new(format!(
                 "GetAdaptersAddresses に失敗しました (エラーコード: {rc})"
             )));
+        }
+
+        if !succeeded {
+            return Err(NetError::new(
+                "GetAdaptersAddresses のバッファ確保リトライ上限を超過しました。",
+            ));
+        }
+        if buf_len == 0 {
+            return Ok(Vec::new());
         }
 
         let mut results = Vec::new();
@@ -332,9 +350,18 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn test_iphlpapi_x64_abi_layout() {
+        assert!(std::mem::align_of::<IP_ADAPTER_ADDRESSES_LH>() <= std::mem::align_of::<u64>());
         assert_eq!(size_of::<SOCKADDR_IN>(), 16);
         assert_eq!(size_of::<SOCKADDR_IN6>(), 28);
         assert_eq!(size_of::<SOCKET_ADDRESS>(), 16);
+
+        assert_eq!(size_of::<IP_ADAPTER_DNS_SERVER_ADDRESS_XP>(), 32);
+        assert_eq!(offset_of!(IP_ADAPTER_DNS_SERVER_ADDRESS_XP, next), 8);
+        assert_eq!(offset_of!(IP_ADAPTER_DNS_SERVER_ADDRESS_XP, address), 16);
+
+        assert_eq!(size_of::<IP_ADAPTER_GATEWAY_ADDRESS_LH>(), 32);
+        assert_eq!(offset_of!(IP_ADAPTER_GATEWAY_ADDRESS_LH, next), 8);
+        assert_eq!(offset_of!(IP_ADAPTER_GATEWAY_ADDRESS_LH, address), 16);
 
         assert_eq!(offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, next), 8);
         assert_eq!(offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, address), 16);
