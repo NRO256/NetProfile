@@ -13,17 +13,17 @@ use super::controls::{
     build_context_menu,
 };
 use super::ffi::{
-    CBN_SELCHANGE, COLOR_BTNFACE, COLOR_WINDOWTEXT, DefWindowProcW, DeleteObject, DestroyMenu,
-    DestroyWindow, GetClientRect, GetCursorPos, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
-    GetWindowRect, HWND, IsZoomed, LPARAM, LRESULT, LVM_SETCOLUMNWIDTH, LVN_ITEMCHANGED,
-    MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, MoveWindow, NM_DBLCLK,
-    NMHDR, NMLISTVIEW, POINT, PostQuitMessage, RECT, SB_SETPARTS, SIZE_MINIMIZED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetBkMode, SetTextColor, SetWindowPos, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_GETMINMAXINFO, WM_NOTIFY, WM_SIZE, WPARAM,
+    BN_CLICKED, CBN_SELCHANGE, COLOR_BTNFACE, COLOR_WINDOWTEXT, DefWindowProcW, DeleteObject,
+    DestroyMenu, DestroyWindow, GetClientRect, GetCursorPos, GetMonitorInfoW, GetSysColor,
+    GetSysColorBrush, GetWindowRect, HWND, IsZoomed, LPARAM, LRESULT, LVM_SETCOLUMNWIDTH,
+    LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, MoveWindow, NM_DBLCLK, NMHDR, NMLISTVIEW, POINT, PostQuitMessage, RECT,
+    SB_SETPARTS, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetBkMode,
+    SetTextColor, SetWindowPos, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
+    WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NOTIFY, WM_SIZE, WPARAM,
 };
-use super::helpers::{measure_text_width, scale_dpi};
+use super::helpers::{measure_text_width, scale_dpi, show_message_box};
 use super::layout::{compute_listview_column_widths, distribute_button_widths};
 use super::state::{AppState, take_app_state, with_state, with_state_mut};
 
@@ -111,12 +111,19 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_COMMAND => {
             let id = wparam & 0xFFFF;
             let notify_code = ((wparam >> 16) & 0xFFFF) as u16;
-            if id == IDC_COMBO_ADAPTER && notify_code == CBN_SELCHANGE {
-                actions::on_adapter_combo_changed();
+            if lparam != 0 {
+                if id == IDC_COMBO_ADAPTER && notify_code == CBN_SELCHANGE {
+                    actions::on_adapter_combo_changed();
+                    return 0;
+                }
+                if notify_code == BN_CLICKED {
+                    dispatch_command(hwnd, id);
+                    return 0;
+                }
+            } else {
+                dispatch_command(hwnd, id);
                 return 0;
             }
-            dispatch_command(hwnd, id);
-            return 0;
         }
         WM_NOTIFY => {
             if lparam != 0 {
@@ -200,6 +207,16 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
             return 0;
         }
         WM_CLOSE => {
+            let is_busy = with_state(|s| s.is_busy).unwrap_or(false);
+            if is_busy {
+                show_message_box(
+                    hwnd,
+                    "処理中",
+                    "ネットワーク設定の適用または復元を実行中です。完了してから終了してください。",
+                    MB_ICONWARNING,
+                );
+                return 0;
+            }
             with_state_mut(|s| {
                 // SAFETY: ウィンドウ位置・最大化状態を保存。
                 unsafe {

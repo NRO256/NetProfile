@@ -3,8 +3,8 @@
 
 use std::sync::mpsc;
 
-use netprofile_lib::config::{SnapshotStore, profile_from_adapter};
-use netprofile_lib::model::{ApplyTask, NetworkProfile};
+use netprofile_lib::config::{SnapshotStore, has_reparse_point_in_ancestors, profile_from_adapter};
+use netprofile_lib::model::{ApplyTask, NetworkAdapterInfo, NetworkProfile};
 use netprofile_lib::net::ipc::{encode_apply_args, encode_restore_args};
 use netprofile_lib::net::{NetworkBackend, WindowsNetworkBackend};
 use netprofile_lib::validation::validate_local_file_path;
@@ -27,7 +27,16 @@ use super::state::{
 
 /// ネットワークアダプタ一覧を再取得してコンボボックス・現在情報表示を更新する。
 pub fn refresh_adapters(announce: bool) {
-    let show_all = with_state(|s| s.config.show_all_adapters).unwrap_or(false);
+    let Some(show_all) = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some(s.config.show_all_adapters)
+        }
+    })
+    .flatten() else {
+        return;
+    };
     let backend = WindowsNetworkBackend;
     let res = backend.list_adapters(show_all);
 
@@ -469,6 +478,49 @@ pub fn action_delete_profile() {
     }
 }
 
+const MAX_IMPORT_INI_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyTargetResolution {
+    Matched(NetworkAdapterInfo),
+    PreferredDiffers {
+        preferred: NetworkAdapterInfo,
+        selected: Box<NetworkAdapterInfo>,
+    },
+    PreferredMissing {
+        preferred_guid: String,
+    },
+}
+
+/// プロファイルの `preferred_adapter_guid` と現在選択 NIC から安全な適用対象を決定する（無言誤爆防止）。
+pub fn resolve_apply_target(
+    profile: &NetworkProfile,
+    selected_adapter: &NetworkAdapterInfo,
+    adapters: &[NetworkAdapterInfo],
+) -> ApplyTargetResolution {
+    let Some(pref_guid) = profile.preferred_adapter_guid.as_deref() else {
+        return ApplyTargetResolution::Matched(selected_adapter.clone());
+    };
+    if selected_adapter
+        .adapter_guid
+        .eq_ignore_ascii_case(pref_guid)
+    {
+        return ApplyTargetResolution::Matched(selected_adapter.clone());
+    }
+    match adapters
+        .iter()
+        .find(|a| a.adapter_guid.eq_ignore_ascii_case(pref_guid))
+    {
+        Some(preferred) => ApplyTargetResolution::PreferredDiffers {
+            preferred: preferred.clone(),
+            selected: Box::new(selected_adapter.clone()),
+        },
+        None => ApplyTargetResolution::PreferredMissing {
+            preferred_guid: pref_guid.to_string(),
+        },
+    }
+}
+
 /// 選択中のプロファイルを対象アダプタへ非同期 UAC 昇格適用する。
 pub fn action_apply_selected_profile() {
     let prep = with_state(|s| {
@@ -478,45 +530,64 @@ pub fn action_apply_selected_profile() {
         let idx = s.selected_profile_index()?;
         let prof = s.store.profiles[idx].clone();
         let selected_adapter = s.selected_adapter()?.clone();
-
-        // 紐付けアダプタが存在すれば優先候補として明示
-        let target_adapter = prof
-            .preferred_adapter_guid
-            .as_deref()
-            .and_then(|g| {
-                s.adapters
-                    .iter()
-                    .find(|a| a.adapter_guid.eq_ignore_ascii_case(g))
-                    .cloned()
-            })
-            .unwrap_or(selected_adapter);
+        let resolution = resolve_apply_target(&prof, &selected_adapter, &s.adapters);
 
         Some((
             s.hwnd_main,
             prof,
-            target_adapter,
+            resolution,
             s.config.confirm_before_apply,
             s.config.auto_rollback_on_failure,
         ))
     })
     .flatten();
 
-    let Some((hwnd, prof, target_adapter, confirm, auto_rollback)) = prep else {
+    let Some((hwnd, prof, resolution, confirm, auto_rollback)) = prep else {
         return;
     };
 
-    if confirm {
-        let body = format!(
-            "以下のプロファイルを適用しますか？\r\n\r\nプロファイル: {}\r\n対象アダプタ: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
-            prof.name,
-            target_adapter.display_label(),
-            prof.ipv4.summary(),
-            prof.ipv6.summary()
-        );
-        if !ask_confirm_default_no(hwnd, "プロファイル適用の確認", &body) {
+    let target_adapter = match resolution {
+        ApplyTargetResolution::Matched(adapter) => {
+            if confirm {
+                let body = format!(
+                    "以下のプロファイルを適用しますか？\r\n\r\nプロファイル: {}\r\n対象アダプタ: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
+                    prof.name,
+                    adapter.display_label(),
+                    prof.ipv4.summary(),
+                    prof.ipv6.summary()
+                );
+                if !ask_confirm_default_no(hwnd, "プロファイル適用の確認", &body) {
+                    return;
+                }
+            }
+            adapter
+        }
+        ApplyTargetResolution::PreferredDiffers {
+            preferred,
+            selected,
+        } => {
+            let body = format!(
+                "現在選択中のアダプタと、プロファイルに紐付けられたアダプタが異なります。\r\n\r\nプロファイル: {}\r\n現在の選択: {}\r\n紐付け先: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n紐付け先のアダプタ「{}」へ適用しますか？\r\n※管理者権限の確認（UAC）が表示されます。",
+                prof.name,
+                selected.display_label(),
+                preferred.display_label(),
+                prof.ipv4.summary(),
+                prof.ipv6.summary(),
+                preferred.friendly_name
+            );
+            if !ask_confirm_default_no(hwnd, "紐付けアダプタへの適用確認", &body) {
+                return;
+            }
+            preferred
+        }
+        ApplyTargetResolution::PreferredMissing { preferred_guid } => {
+            let body = format!(
+                "このプロファイルに紐付けられたアダプタ ({preferred_guid}) が現在の一覧に見つかりません。\r\n\r\n誤ったアダプタへの書き換えを防ぐため適用を中止しました。\r\nケーブル接続を確認するか、「ネットワーク」メニューの「全アダプタ（仮想含む）を表示」を有効にするか、プロファイルの紐付け設定を変更してください。"
+            );
+            show_message_box(hwnd, "対象アダプタが見つかりません", &body, MB_ICONWARNING);
             return;
         }
-    }
+    };
 
     let task = ApplyTask {
         adapter_guid: target_adapter.adapter_guid.clone(),
@@ -691,6 +762,36 @@ pub fn action_import_profiles() {
         show_message_box(hwnd, "パスエラー", &e.message, MB_ICONWARNING);
         return;
     }
+    if has_reparse_point_in_ancestors(&path) {
+        show_message_box(
+            hwnd,
+            "パスエラー",
+            "シンボリックリンクまたはリパースポイントを含むパスは読み込めません。",
+            MB_ICONWARNING,
+        );
+        return;
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.len() > MAX_IMPORT_INI_BYTES => {
+            show_message_box(
+                hwnd,
+                "読込エラー",
+                "インポート対象ファイルが上限サイズ (1 MiB) を超えているため中止しました。",
+                MB_ICONWARNING,
+            );
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            show_message_box(
+                hwnd,
+                "読込エラー",
+                &format!("ファイル情報の取得に失敗しました: {e}"),
+                MB_ICONERROR,
+            );
+            return;
+        }
+    }
     let content = match std::fs::read_to_string(&path) {
         Ok(c) => c,
         Err(e) => {
@@ -784,6 +885,9 @@ pub fn action_export_profiles() {
 
 pub fn action_copy_current_adapter() {
     let info = with_state(|s| {
+        if s.is_busy {
+            return None;
+        }
         s.selected_adapter()
             .map(|a| (s.hwnd_main, a.format_detail_text()))
     })
@@ -801,14 +905,18 @@ pub fn action_copy_current_adapter() {
 }
 
 pub fn action_toggle_show_all_adapters() {
-    with_state_mut(|s| {
+    let toggled = with_state_mut(|s| {
         if s.is_busy {
-            return;
+            return false;
         }
         s.config.show_all_adapters = !s.config.show_all_adapters;
         s.save_config_silently();
-    });
-    refresh_adapters(true);
+        true
+    })
+    .unwrap_or(false);
+    if toggled {
+        refresh_adapters(true);
+    }
 }
 
 pub fn action_toggle_sound() {
@@ -841,14 +949,28 @@ pub fn action_toggle_confirm() {
 }
 
 pub fn action_open_data_dir() {
-    let info = with_state(|s| (s.hwnd_main, s.data_dir.clone()));
+    let info = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.data_dir.clone()))
+        }
+    })
+    .flatten();
     if let Some((hwnd, dir)) = info {
         open_with_shell(hwnd, &dir.to_string_lossy());
     }
 }
 
 pub fn action_show_shortcuts() {
-    let info = with_state(|s| (s.hwnd_main, s.hfont));
+    let info = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.hfont))
+        }
+    })
+    .flatten();
     if let Some((hwnd, font)) = info {
         let text = "\
 [メイン画面のキーボードショートカット]\r\n\
@@ -868,8 +990,95 @@ pub fn action_show_shortcuts() {
 }
 
 pub fn action_show_about() {
-    let info = with_state(|s| (s.hwnd_main, s.hfont));
+    let info = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.hfont))
+        }
+    })
+    .flatten();
     if let Some((hwnd, font)) = info {
         show_about_dialog(hwnd, font);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netprofile_lib::model::{Ipv4Profile, Ipv6Profile};
+
+    fn dummy_adapter(guid: &str, name: &str) -> NetworkAdapterInfo {
+        NetworkAdapterInfo {
+            interface_index: 1,
+            ipv6_interface_index: 1,
+            interface_luid: 1,
+            adapter_guid: guid.to_string(),
+            friendly_name: name.to_string(),
+            description: "Mock".to_string(),
+            if_type: 6,
+            oper_up: true,
+            ipv4_dhcp_enabled: true,
+            ipv4_addresses: vec![],
+            ipv4_gateways: vec![],
+            ipv4_dns_servers: vec![],
+            ipv6_addresses: vec![],
+            ipv6_link_local: vec![],
+            ipv6_gateways: vec![],
+            ipv6_dns_servers: vec![],
+            from_offline_store: false,
+        }
+    }
+
+    fn dummy_profile(pref: Option<&str>) -> NetworkProfile {
+        NetworkProfile {
+            id: "p1".into(),
+            name: "テスト".into(),
+            preferred_adapter_guid: pref.map(ToString::to_string),
+            memo: String::new(),
+            ipv4: Ipv4Profile::default(),
+            ipv6: Ipv6Profile::default(),
+        }
+    }
+
+    #[test]
+    fn test_resolve_apply_target_cases() {
+        let a1 = dummy_adapter("{11111111-1111-1111-1111-111111111111}", "LAN1");
+        let a2 = dummy_adapter("{22222222-2222-2222-2222-222222222222}", "WiFi");
+        let list = vec![a1.clone(), a2.clone()];
+
+        assert_eq!(
+            resolve_apply_target(&dummy_profile(None), &a1, &list),
+            ApplyTargetResolution::Matched(a1.clone())
+        );
+        assert_eq!(
+            resolve_apply_target(
+                &dummy_profile(Some("{11111111-1111-1111-1111-111111111111}")),
+                &a1,
+                &list
+            ),
+            ApplyTargetResolution::Matched(a1.clone())
+        );
+        assert_eq!(
+            resolve_apply_target(
+                &dummy_profile(Some("{22222222-2222-2222-2222-222222222222}")),
+                &a1,
+                &list
+            ),
+            ApplyTargetResolution::PreferredDiffers {
+                preferred: a2,
+                selected: Box::new(a1.clone()),
+            }
+        );
+        assert_eq!(
+            resolve_apply_target(
+                &dummy_profile(Some("{33333333-3333-3333-3333-333333333333}")),
+                &a1,
+                &list
+            ),
+            ApplyTargetResolution::PreferredMissing {
+                preferred_guid: "{33333333-3333-3333-3333-333333333333}".into(),
+            }
+        );
     }
 }

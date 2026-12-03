@@ -197,6 +197,7 @@ pub fn sync_menu_states(
     set_en(IDM_FILE_RESTORE, !is_busy && has_snapshot);
     set_en(IDM_FILE_IMPORT, !is_busy);
     set_en(IDM_FILE_EXPORT, !is_busy);
+    set_en(IDM_FILE_EXIT, !is_busy);
     set_en(IDM_EDIT_NEW, !is_busy);
     set_en(IDM_EDIT_FROM_CURRENT, !is_busy && has_adapter);
     set_en(IDM_EDIT_EDIT, !is_busy && has_selection);
@@ -206,7 +207,10 @@ pub fn sync_menu_states(
     set_en(IDM_EDIT_DELETE, !is_busy && has_selection);
     set_en(IDM_NET_REFRESH, !is_busy);
     set_en(IDM_NET_SHOW_ALL, !is_busy);
-    set_en(IDM_NET_COPY_CURRENT, has_adapter);
+    set_en(IDM_NET_COPY_CURRENT, !is_busy && has_adapter);
+    set_en(IDM_TOOL_OPEN_DIR, !is_busy);
+    set_en(IDM_HELP_SHORTCUTS, !is_busy);
+    set_en(IDM_HELP_ABOUT, !is_busy);
 
     set_chk(IDM_NET_SHOW_ALL, show_all);
     set_chk(IDM_TOOL_SOUND, sound_enabled);
