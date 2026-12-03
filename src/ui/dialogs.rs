@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use netprofile_lib::config::profile_from_adapter;
@@ -19,13 +20,13 @@ use super::ffi::{
     DispatchMessageW, EM_SETLIMITTEXT, EM_SETSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_LEFT,
     ES_MULTILINE, ES_READONLY, EnableWindow, GWLP_USERDATA, GetFocus, GetMessageW,
     GetModuleHandleW, GetMonitorInfoW, GetSysColor, GetSysColorBrush, GetWindowLongPtrW,
-    GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL, IDOK, IsDialogMessageW, LPARAM, LRESULT,
-    LoadCursorW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow,
-    RECT, RegisterClassExW, SS_LEFT, SS_NOPREFIX, SW_SHOW, SendMessageW, SetBkMode, SetFocus,
-    SetForegroundWindow, SetTextColor, SetWindowLongPtrW, ShowWindow, TRANSPARENT,
-    TranslateMessage, UINT, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_SETFONT, WNDCLASSEXW,
-    WPARAM, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_GROUP,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL, IDOK, IsDialogMessageW, IsWindow, LPARAM,
+    LRESULT, LoadCursorW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG,
+    MonitorFromWindow, PostQuitMessage, RECT, RegisterClassExW, SS_LEFT, SS_NOPREFIX, SW_SHOW,
+    SendMessageW, SetBkMode, SetFocus, SetForegroundWindow, SetTextColor, SetWindowLongPtrW,
+    ShowWindow, TRANSPARENT, TranslateMessage, UINT, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
+    WM_SETFONT, WNDCLASSEXW, WPARAM, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
+    WS_EX_DLGMODALFRAME, WS_GROUP, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use super::helpers::{
     copy_text_to_clipboard, get_window_dpi, get_window_text, open_with_shell, scale_dpi,
@@ -62,8 +63,19 @@ fn ensure_modal_class_registered() {
     });
 }
 
+enum ModalCommandResult {
+    Unhandled,
+    Handled,
+    ShowValidationError {
+        title: &'static str,
+        message: String,
+        focus_field: &'static str,
+    },
+}
+
 trait ModalHandler {
-    fn on_command(&mut self, dlg: HWND, ctrl_id: u16, notify_code: u16) -> bool;
+    fn on_command(&mut self, dlg: HWND, ctrl_id: u16, notify_code: u16) -> ModalCommandResult;
+    fn focus_field_by_name(&mut self, _field: &'static str) {}
     fn is_done(&self) -> bool;
     fn mark_cancel(&mut self);
 }
@@ -78,9 +90,21 @@ unsafe extern "system" fn modal_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        handle_modal_message(hwnd, msg, wparam, lparam)
+    }));
+    match res {
+        Ok(r) => r,
+        Err(_) => {
+            // SAFETY: ABI 境界を越える panic アンワインドを遮断し OS 既定処理へ委譲する。
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
+fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: メッセージループ終了前に GWLP_USERDATA=0 に戻されるため生存期間が保証される。
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
         match msg {
             WM_CTLCOLORSTATIC => {
                 let hdc = wparam as isize;
@@ -89,6 +113,7 @@ unsafe extern "system" fn modal_wnd_proc(
                 return GetSysColorBrush(COLOR_BTNFACE);
             }
             WM_CLOSE => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
                 if !ptr.is_null() {
                     (*ptr).handler.mark_cancel();
                 }
@@ -97,12 +122,31 @@ unsafe extern "system" fn modal_wnd_proc(
             WM_COMMAND => {
                 let ctrl_id = (wparam & 0xFFFF) as u16;
                 let notify_code = ((wparam >> 16) & 0xFFFF) as u16;
-                if !ptr.is_null() {
-                    if ctrl_id == IDCANCEL as u16 {
+                let cmd_res = {
+                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
+                    if ptr.is_null() {
+                        ModalCommandResult::Unhandled
+                    } else if ctrl_id == IDCANCEL as u16 {
                         (*ptr).handler.mark_cancel();
-                        return 0;
+                        ModalCommandResult::Handled
+                    } else {
+                        (*ptr).handler.on_command(hwnd, ctrl_id, notify_code)
                     }
-                    if (*ptr).handler.on_command(hwnd, ctrl_id, notify_code) {
+                };
+                match cmd_res {
+                    ModalCommandResult::Unhandled => {}
+                    ModalCommandResult::Handled => return 0,
+                    ModalCommandResult::ShowValidationError {
+                        title,
+                        message,
+                        focus_field,
+                    } => {
+                        // handler への &mut 参照解放後に同期 MessageBoxW を呼び再入 UB を防ぐ
+                        show_message_box(hwnd, title, &message, MB_ICONWARNING);
+                        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
+                        if !ptr.is_null() {
+                            (*ptr).handler.focus_field_by_name(focus_field);
+                        }
                         return 0;
                     }
                 }
@@ -186,9 +230,14 @@ fn run_modal_loop<H: ModalHandler>(parent: HWND, dlg: HWND, initial_focus: HWND,
         }
 
         let mut msg = MSG::default();
+        let mut quit_code: Option<i32> = None;
         while !mbox.handler.is_done() {
             let ret = GetMessageW(&raw mut msg, 0, 0, 0);
-            if ret <= 0 {
+            if ret == 0 {
+                quit_code = Some(msg.wparam as i32);
+                break;
+            }
+            if ret < 0 {
                 break;
             }
             if IsDialogMessageW(dlg, &raw mut msg) == 0 {
@@ -202,8 +251,11 @@ fn run_modal_loop<H: ModalHandler>(parent: HWND, dlg: HWND, initial_focus: HWND,
         SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
         DestroyWindow(dlg);
         SetForegroundWindow(parent);
-        if prev_focus != 0 {
+        if prev_focus != 0 && IsWindow(prev_focus) != 0 {
             SetFocus(prev_focus);
+        }
+        if let Some(code) = quit_code {
+            PostQuitMessage(code);
         }
     }
 }
@@ -277,21 +329,21 @@ struct AboutHandler {
 }
 
 impl ModalHandler for AboutHandler {
-    fn on_command(&mut self, dlg: HWND, ctrl_id: u16, _notify_code: u16) -> bool {
+    fn on_command(&mut self, dlg: HWND, ctrl_id: u16, _notify_code: u16) -> ModalCommandResult {
         match ctrl_id {
             IDC_ABOUT_OPEN_DL => {
                 open_with_shell(dlg, DOWNLOAD_URL);
-                true
+                ModalCommandResult::Handled
             }
             IDC_ABOUT_COPY_DL => {
                 copy_text_to_clipboard(dlg, DOWNLOAD_URL);
-                true
+                ModalCommandResult::Handled
             }
             x if x == IDOK as u16 => {
                 self.done.set(true);
-                true
+                ModalCommandResult::Handled
             }
-            _ => false,
+            _ => ModalCommandResult::Unhandled,
         }
     }
 
@@ -387,12 +439,12 @@ struct TextViewHandler {
 }
 
 impl ModalHandler for TextViewHandler {
-    fn on_command(&mut self, _dlg: HWND, ctrl_id: u16, _notify_code: u16) -> bool {
+    fn on_command(&mut self, _dlg: HWND, ctrl_id: u16, _notify_code: u16) -> ModalCommandResult {
         if ctrl_id == IDOK as u16 {
             self.done.set(true);
-            return true;
+            return ModalCommandResult::Handled;
         }
-        false
+        ModalCommandResult::Unhandled
     }
 
     fn is_done(&self) -> bool {
@@ -826,7 +878,7 @@ impl ProfileEditHandler<'_> {
 }
 
 impl ModalHandler for ProfileEditHandler<'_> {
-    fn on_command(&mut self, dlg: HWND, ctrl_id: u16, notify_code: u16) -> bool {
+    fn on_command(&mut self, _dlg: HWND, ctrl_id: u16, notify_code: u16) -> ModalCommandResult {
         if notify_code == CBN_SELCHANGE
             && matches!(
                 ctrl_id,
@@ -834,7 +886,7 @@ impl ModalHandler for ProfileEditHandler<'_> {
             )
         {
             self.sync_enabled_fields();
-            return true;
+            return ModalCommandResult::Handled;
         }
         if ctrl_id == IDC_ED_BTN_IMPORT_CUR {
             if let Some(adapter) = self.current_adapter {
@@ -847,22 +899,27 @@ impl ModalHandler for ProfileEditHandler<'_> {
                 let imported = profile_from_adapter(self.profile_id.clone(), name, adapter);
                 self.populate_from_profile(&imported);
             }
-            return true;
+            return ModalCommandResult::Handled;
         }
         if ctrl_id == IDOK as u16 {
-            match self.try_collect() {
+            return match self.try_collect() {
                 Ok(profile) => {
                     self.result = Some(profile);
                     self.done = true;
+                    ModalCommandResult::Handled
                 }
-                Err((field, msg)) => {
-                    show_message_box(dlg, "入力エラー", &msg, MB_ICONWARNING);
-                    self.focus_field(field);
-                }
-            }
-            return true;
+                Err((field, msg)) => ModalCommandResult::ShowValidationError {
+                    title: "入力エラー",
+                    message: msg,
+                    focus_field: field,
+                },
+            };
         }
-        false
+        ModalCommandResult::Unhandled
+    }
+
+    fn focus_field_by_name(&mut self, field: &'static str) {
+        self.focus_field(field);
     }
 
     fn is_done(&self) -> bool {

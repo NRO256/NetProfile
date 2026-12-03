@@ -624,6 +624,7 @@ unsafe extern "system" {
     pub fn GetClientRect(h_wnd: HWND, lp_rect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(h_wnd: HWND, lp_rect: *mut RECT) -> BOOL;
     pub fn EnableWindow(h_wnd: HWND, b_enable: BOOL) -> BOOL;
+    pub fn IsWindow(h_wnd: HWND) -> BOOL;
     pub fn SetFocus(h_wnd: HWND) -> HWND;
     pub fn GetFocus() -> HWND;
     pub fn SetForegroundWindow(h_wnd: HWND) -> BOOL;
