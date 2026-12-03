@@ -4,8 +4,10 @@
 
 #![allow(clippy::upper_case_acronyms)]
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::SnapshotStore;
@@ -20,16 +22,34 @@ static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const INVALID_HANDLE_VALUE: isize = -1;
 const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
+const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
 const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
 const PIPE_WAIT: u32 = 0x0000_0000;
 const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const OPEN_EXISTING: u32 = 3;
+const ERROR_BROKEN_PIPE: u32 = 109;
 const ERROR_PIPE_CONNECTED: u32 = 535;
+const ERROR_OPERATION_ABORTED: u32 = 995;
+const ERROR_IO_PENDING: u32 = 997;
+const WAIT_OBJECT_0: u32 = 0;
+const INFINITE: u32 = 0xFFFF_FFFF;
+const MAX_PIPE_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const TOKEN_QUERY: u32 = 0x0008;
 const TOKEN_USER_CLASS: u32 = 1;
 const SDDL_REVISION_1: u32 = 1;
+
+#[repr(C)]
+#[derive(Default)]
+struct OVERLAPPED {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    h_event: isize,
+}
 
 #[repr(C)]
 struct SECURITY_ATTRIBUTES {
@@ -89,6 +109,27 @@ unsafe extern "system" {
     ) -> i32;
     fn FlushFileBuffers(h_file: isize) -> i32;
     fn CloseHandle(h_object: isize) -> i32;
+    fn CreateEventW(
+        lp_event_attributes: *mut c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> isize;
+    fn SetEvent(h_event: isize) -> i32;
+    fn ResetEvent(h_event: isize) -> i32;
+    fn WaitForMultipleObjects(
+        n_count: u32,
+        lp_handles: *const isize,
+        b_wait_all: i32,
+        dw_milliseconds: u32,
+    ) -> u32;
+    fn GetOverlappedResult(
+        h_file: isize,
+        lp_overlapped: *mut OVERLAPPED,
+        lp_number_of_bytes_transferred: *mut u32,
+        b_wait: i32,
+    ) -> i32;
+    fn CancelIoEx(h_file: isize, lp_overlapped: *mut OVERLAPPED) -> i32;
     fn GetCurrentProcess() -> isize;
     fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
 }
@@ -206,9 +247,74 @@ fn current_user_sid_string() -> Option<String> {
     Some(s)
 }
 
+struct EventHandle(isize);
+
+// SAFETY: Win32 Event ハンドルはスレッド間共有および SetEvent/WaitForMultipleObjects 呼び出しが安全。
+unsafe impl Send for EventHandle {}
+// SAFETY: 同上。
+unsafe impl Sync for EventHandle {}
+
+impl EventHandle {
+    #[cfg(windows)]
+    fn new_manual_reset() -> Result<Self, NetError> {
+        // SAFETY: 無名手動リセット・初期非シグナル状態のイベントを生成する。
+        let h = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+        if h == 0 || h == INVALID_HANDLE_VALUE {
+            return Err(NetError::new(format!(
+                "パイプ制御用イベントの生成に失敗しました: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(Self(h))
+    }
+}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: CreateEventW で取得したハンドルを閉じる。
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// 名前付きパイプ待機を別スレッドから安全に中断するキャンセルトークン。
+#[derive(Clone)]
+pub struct PipeCancelToken {
+    cancel_connect: Arc<EventHandle>,
+    cancel_all: Arc<EventHandle>,
+}
+
+impl PipeCancelToken {
+    /// 未接続の `ConnectNamedPipe` のみを解除する（既接続の読み切りは継続する）。
+    pub fn cancel_connect(&self) {
+        #[cfg(windows)]
+        // SAFETY: 有効なイベントハンドルへ SetEvent する。
+        unsafe {
+            SetEvent(self.cancel_connect.0);
+        }
+    }
+
+    /// 接続待機・読み取り待機の双方を即座に中断する（タイムアウト時等）。
+    pub fn cancel_all(&self) {
+        #[cfg(windows)]
+        // SAFETY: 有効なイベントハンドルへ SetEvent する。
+        unsafe {
+            SetEvent(self.cancel_connect.0);
+            SetEvent(self.cancel_all.0);
+        }
+    }
+}
+
 /// 現ユーザー SID＋BUILTIN\Administrators のみに限定した名前付きパイプサーバー。
 pub struct NamedPipeServer {
     handle: isize,
+    io_event: EventHandle,
+    cancel_connect: Arc<EventHandle>,
+    cancel_all: Arc<EventHandle>,
 }
 
 impl NamedPipeServer {
@@ -217,12 +323,11 @@ impl NamedPipeServer {
         if !is_valid_pipe_name(pipe_name) {
             return Err(NetError::new("不正な名前付きパイプ名です。"));
         }
-        // 現ユーザー SID と Administrators のみアクセス許可する SDDL
-        let sddl = if let Some(sid) = current_user_sid_string() {
-            format!("D:(A;;GA;;;{sid})(A;;GA;;;BA)")
-        } else {
-            "D:(A;;GA;;;OW)(A;;GA;;;BA)".to_string()
-        };
+        // 現ユーザー SID と Administrators のみアクセス許可する SDDL（SID 取得失敗時はフェイルクローズド）
+        let sid = current_user_sid_string().ok_or_else(|| {
+            NetError::new("現在のユーザー SID を取得できないため名前付きパイプを作成できません。")
+        })?;
+        let sddl = format!("D:(A;;GA;;;{sid})(A;;GA;;;BA)");
         let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
         let mut sd: *mut c_void = std::ptr::null_mut();
         // SAFETY: SDDL からセキュリティ記述子を生成。
@@ -246,11 +351,11 @@ impl NamedPipeServer {
             b_inherit_handle: 0,
         };
         let name_w: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: 厳格 DACL + PIPE_REJECT_REMOTE_CLIENTS で単一インスタンス作成。
+        // SAFETY: 厳格 DACL + OVERLAPPED + FIRST_PIPE_INSTANCE + PIPE_REJECT_REMOTE_CLIENTS で作成。
         let handle = unsafe {
             CreateNamedPipeW(
                 name_w.as_ptr(),
-                PIPE_ACCESS_INBOUND,
+                PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 0,
@@ -269,7 +374,51 @@ impl NamedPipeServer {
                 std::io::Error::last_os_error()
             )));
         }
-        Ok(Self { handle })
+
+        let io_event = match EventHandle::new_manual_reset() {
+            Ok(ev) => ev,
+            Err(e) => {
+                // SAFETY: 作成済みパイプハンドルを閉じる。
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(e);
+            }
+        };
+        let cancel_connect = match EventHandle::new_manual_reset() {
+            Ok(ev) => Arc::new(ev),
+            Err(e) => {
+                // SAFETY: 作成済みパイプハンドルを閉じる。
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(e);
+            }
+        };
+        let cancel_all = match EventHandle::new_manual_reset() {
+            Ok(ev) => Arc::new(ev),
+            Err(e) => {
+                // SAFETY: 作成済みパイプハンドルを閉じる。
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(e);
+            }
+        };
+
+        Ok(Self {
+            handle,
+            io_event,
+            cancel_connect,
+            cancel_all,
+        })
+    }
+
+    pub fn cancel_token(&self) -> PipeCancelToken {
+        PipeCancelToken {
+            cancel_connect: Arc::clone(&self.cancel_connect),
+            cancel_all: Arc::clone(&self.cancel_all),
+        }
     }
 
     /// 接続を待機し、クライアント PID が `expected_pid` と一致する場合のみメッセージを読み取る。
@@ -282,11 +431,49 @@ impl NamedPipeServer {
     where
         F: FnMut(ApplyStepProgress),
     {
-        // SAFETY: 有効なパイプハンドルに対して接続待機する。
-        let connected = unsafe { ConnectNamedPipe(self.handle, std::ptr::null_mut()) };
+        // SAFETY: オーバーラップ接続待機（キャンセルイベントによる即時解除対応）。
+        unsafe {
+            ResetEvent(self.io_event.0);
+        }
+        let mut ov = OVERLAPPED {
+            h_event: self.io_event.0,
+            ..Default::default()
+        };
+        // SAFETY: 有効なパイプハンドルに対してオーバーラップ接続待機する。
+        let connected = unsafe { ConnectNamedPipe(self.handle, (&raw mut ov).cast::<c_void>()) };
         if connected == 0 {
             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
-            if err != ERROR_PIPE_CONNECTED {
+            if err == ERROR_IO_PENDING {
+                let handles = [self.io_event.0, self.cancel_connect.0, self.cancel_all.0];
+                // SAFETY: 3 イベント（IO 完了 / 接続キャンセル / 全キャンセル）の待機。
+                let wait_rc = unsafe { WaitForMultipleObjects(3, handles.as_ptr(), 0, INFINITE) };
+                if wait_rc == WAIT_OBJECT_0 {
+                    let mut transferred: u32 = 0;
+                    // SAFETY: IO 完了後のステータス確定。
+                    let ok = unsafe {
+                        GetOverlappedResult(self.handle, &raw mut ov, &raw mut transferred, 1)
+                    };
+                    if ok == 0 {
+                        let ov_err =
+                            std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                        if ov_err != ERROR_PIPE_CONNECTED {
+                            return Err(NetError::new(format!(
+                                "名前付きパイプ接続待機に失敗しました (エラー: {ov_err})"
+                            )));
+                        }
+                    }
+                } else {
+                    let mut transferred: u32 = 0;
+                    // SAFETY: スタック上の ov が破棄される前に必ず CancelIoEx 完了を待機する。
+                    unsafe {
+                        CancelIoEx(self.handle, &raw mut ov);
+                        GetOverlappedResult(self.handle, &raw mut ov, &raw mut transferred, 1);
+                    }
+                    return Err(NetError::new(
+                        "名前付きパイプの接続待機がキャンセルされました。",
+                    ));
+                }
+            } else if err != ERROR_PIPE_CONNECTED {
                 return Err(NetError::new(format!(
                     "名前付きパイプ接続待機に失敗しました (エラー: {err})"
                 )));
@@ -304,31 +491,101 @@ impl NamedPipeServer {
             }
         }
 
-        let mut all = Vec::new();
+        let mut total_bytes = 0usize;
         let mut chunk = [0u8; 4096];
-        let mut pending_line = String::new();
+        let mut pending_bytes: Vec<u8> = Vec::new();
         let mut final_report: Option<ApplyReport> = None;
 
-        while all.len() < 512 * 1024 {
+        loop {
+            // SAFETY: オーバーラップ読み取り開始前にイベントをリセットする。
+            unsafe {
+                ResetEvent(self.io_event.0);
+            }
+            let mut ov = OVERLAPPED {
+                h_event: self.io_event.0,
+                ..Default::default()
+            };
             let mut read_bytes: u32 = 0;
-            // SAFETY: 有効なバッファへ読み取る。
+            // SAFETY: 有効なバッファへオーバーラップ読み取りする。
             let ok = unsafe {
                 ReadFile(
                     self.handle,
                     chunk.as_mut_ptr(),
                     chunk.len() as u32,
                     &raw mut read_bytes,
-                    std::ptr::null_mut(),
+                    (&raw mut ov).cast::<c_void>(),
                 )
             };
-            if ok == 0 || read_bytes == 0 {
+            if ok == 0 {
+                let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                if err == ERROR_IO_PENDING {
+                    let handles = [self.io_event.0, self.cancel_all.0];
+                    // SAFETY: IO 完了または強制中断イベントを待機する。
+                    let wait_rc =
+                        unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    if wait_rc == WAIT_OBJECT_0 {
+                        // SAFETY: IO 完了後の読み取りバイト数を取得する。
+                        let ov_ok = unsafe {
+                            GetOverlappedResult(self.handle, &raw mut ov, &raw mut read_bytes, 1)
+                        };
+                        if ov_ok == 0 {
+                            let ov_err =
+                                std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                            if ov_err == ERROR_BROKEN_PIPE {
+                                break;
+                            }
+                            if ov_err == ERROR_OPERATION_ABORTED {
+                                return Err(NetError::new(
+                                    "名前付きパイプの読み取りが中断されました。",
+                                ));
+                            }
+                            return Err(NetError::new(format!(
+                                "名前付きパイプの読み取りに失敗しました (エラー: {ov_err})"
+                            )));
+                        }
+                    } else {
+                        let mut transferred: u32 = 0;
+                        // SAFETY: スタック上の ov / chunk が解放される前に必ずキャンセル完了を待つ。
+                        unsafe {
+                            CancelIoEx(self.handle, &raw mut ov);
+                            GetOverlappedResult(self.handle, &raw mut ov, &raw mut transferred, 1);
+                        }
+                        return Err(NetError::new(
+                            "名前付きパイプの読み取りがキャンセルされました。",
+                        ));
+                    }
+                } else if err == ERROR_BROKEN_PIPE {
+                    break;
+                } else {
+                    return Err(NetError::new(format!(
+                        "名前付きパイプの読み取りに失敗しました (エラー: {err})"
+                    )));
+                }
+            }
+
+            if read_bytes == 0 {
                 break;
             }
-            all.extend_from_slice(&chunk[..read_bytes as usize]);
-            pending_line.push_str(&String::from_utf8_lossy(&chunk[..read_bytes as usize]));
-            while let Some(pos) = pending_line.find('\n') {
-                let line = pending_line[..pos].trim_end_matches('\r').to_string();
-                pending_line.drain(..=pos);
+            total_bytes = total_bytes.saturating_add(read_bytes as usize);
+            if total_bytes > MAX_PIPE_TOTAL_BYTES {
+                return Err(NetError::new(
+                    "名前付きパイプの受信データ量が上限 (4 MiB) を超過しました。",
+                ));
+            }
+            // 生バイト列で改行位置まで蓄積し、UTF-8 多バイト文字のチャンク境界分断を防ぐ
+            pending_bytes.extend_from_slice(&chunk[..read_bytes as usize]);
+            while let Some(pos) = pending_bytes.iter().position(|&b| b == b'\n') {
+                let mut line_bytes: Vec<u8> = pending_bytes.drain(..=pos).collect();
+                if line_bytes.last() == Some(&b'\n') {
+                    line_bytes.pop();
+                }
+                if line_bytes.last() == Some(&b'\r') {
+                    line_bytes.pop();
+                }
+                let line = match String::from_utf8(line_bytes) {
+                    Ok(s) => s,
+                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                };
                 if let Some(prog) = decode_progress_line(&line) {
                     on_progress(prog);
                 } else if let Some(rep) = decode_report_line(&line) {
@@ -336,10 +593,14 @@ impl NamedPipeServer {
                 }
             }
         }
-        if !pending_line.trim().is_empty()
-            && let Some(rep) = decode_report_line(pending_line.trim())
-        {
-            final_report = Some(rep);
+        if !pending_bytes.is_empty() {
+            let tail = String::from_utf8_lossy(&pending_bytes);
+            let trimmed = tail.trim();
+            if !trimmed.is_empty()
+                && let Some(rep) = decode_report_line(trimmed)
+            {
+                final_report = Some(rep);
+            }
         }
 
         final_report
@@ -392,32 +653,34 @@ impl NamedPipeClient {
         Ok(Self { handle })
     }
 
-    pub fn send_progress(&self, prog: &ApplyStepProgress) {
+    pub fn send_progress(&self, prog: &ApplyStepProgress) -> Result<(), NetError> {
         let line = encode_progress_line(prog);
-        let _ = self.write_all(line.as_bytes());
+        self.write_all(line.as_bytes())
     }
 
-    pub fn send_report(&self, report: &ApplyReport) {
+    pub fn send_report(&self, report: &ApplyReport) -> Result<(), NetError> {
         let line = encode_report_line(report);
-        let _ = self.write_all(line.as_bytes());
+        self.write_all(line.as_bytes())?;
         #[cfg(windows)]
         // SAFETY: バッファを親側へフラッシュする。
         unsafe {
             FlushFileBuffers(self.handle);
         }
+        Ok(())
     }
 
     fn write_all(&self, mut data: &[u8]) -> Result<(), NetError> {
         #[cfg(windows)]
         {
             while !data.is_empty() {
+                let chunk_len = data.len().min(64 * 1024) as u32;
                 let mut written: u32 = 0;
-                // SAFETY: 有効なパイプハンドルへ書き込む。
+                // SAFETY: 有効なパイプハンドルへ 64 KiB 以下の安全なサイズで書き込む。
                 let ok = unsafe {
                     WriteFile(
                         self.handle,
                         data.as_ptr(),
-                        data.len() as u32,
+                        chunk_len,
                         &raw mut written,
                         std::ptr::null_mut(),
                     )
@@ -706,6 +969,27 @@ fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
+/// CLI 引数ペアから `--pipe` の値を抽出する。重複指定または不正名の場合は `None` を返す。
+pub fn extract_unique_valid_pipe_name(args: &[String]) -> Option<String> {
+    let mut found: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        if args[i] == "--pipe" {
+            let val = args.get(i + 1)?;
+            if found.is_some() || !is_valid_pipe_name(val) {
+                return None;
+            }
+            found = Some(val.clone());
+            i += 2;
+        } else if args[i].starts_with("--") {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
 /// `netprofile-apply.exe` の CLI 引数をパースし、全入力を再検証する。
 pub fn decode_worker_args(args: &[String]) -> Result<WorkerCommand, NetError> {
     let mut mode = String::new();
@@ -717,10 +1001,16 @@ pub fn decode_worker_args(args: &[String]) -> Result<WorkerCommand, NetError> {
     let mut v4 = Ipv4Profile::default();
     let mut v6 = Ipv6Profile::default();
     let mut snapshot_data: Option<String> = None;
+    let mut seen_keys = HashSet::new();
 
     let mut i = 0;
     while i < args.len() {
         let key = args[i].as_str();
+        if !seen_keys.insert(key) {
+            return Err(NetError::new(format!(
+                "引数 {key} が重複指定されています。"
+            )));
+        }
         let val = args
             .get(i + 1)
             .ok_or_else(|| NetError::new(format!("引数 {key} の値が不足しています。")))?;
@@ -898,20 +1188,25 @@ mod tests {
         let name_clone = pipe_name.clone();
         let client_thread = std::thread::spawn(move || {
             let client = NamedPipeClient::connect(&name_clone).unwrap();
-            client.send_progress(&ApplyStepProgress {
-                step_index: 1,
-                total_steps: 2,
-                message: "IPv4|適用中\n確認".into(),
-            });
-            client.send_report(&ApplyReport {
-                success: true,
-                rolled_back: false,
-                summary: "完了しました".into(),
-                details: vec!["line1".into(), "line2".into()],
-                snapshot_ini: Some(
-                    "[Snapshot]\r\nadapter_guid={12345678-1234-1234-1234-123456789ABC}\r\n".into(),
-                ),
-            });
+            client
+                .send_progress(&ApplyStepProgress {
+                    step_index: 1,
+                    total_steps: 2,
+                    message: "IPv4|適用中\n確認".into(),
+                })
+                .unwrap();
+            client
+                .send_report(&ApplyReport {
+                    success: true,
+                    rolled_back: false,
+                    summary: "完了しました".into(),
+                    details: vec!["line1".into(), "line2".into()],
+                    snapshot_ini: Some(
+                        "[Snapshot]\r\nadapter_guid={12345678-1234-1234-1234-123456789ABC}\r\n"
+                            .into(),
+                    ),
+                })
+                .unwrap();
         });
 
         let mut progress_msgs = Vec::new();
@@ -924,5 +1219,77 @@ mod tests {
         assert!(rep.success);
         assert_eq!(rep.details, vec!["line1", "line2"]);
         assert!(rep.snapshot_ini.unwrap().contains("adapter_guid="));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn test_overlapped_x64_size() {
+        assert_eq!(std::mem::size_of::<OVERLAPPED>(), 32);
+    }
+
+    #[test]
+    fn test_named_pipe_utf8_across_4096_boundary() {
+        let pipe_name = generate_pipe_name();
+        let server = NamedPipeServer::create(&pipe_name).unwrap();
+        let name_clone = pipe_name.clone();
+        let long_jp = "あいうえおかきくけこ".repeat(250);
+        let expected_jp = long_jp.clone();
+
+        let client_thread = std::thread::spawn(move || {
+            let client = NamedPipeClient::connect(&name_clone).unwrap();
+            client
+                .send_report(&ApplyReport {
+                    success: true,
+                    rolled_back: false,
+                    summary: "境界テスト完了".into(),
+                    details: vec![long_jp],
+                    snapshot_ini: None,
+                })
+                .unwrap();
+        });
+
+        let rep = server
+            .accept_and_read(Some(std::process::id()), |_| {})
+            .unwrap();
+        client_thread.join().unwrap();
+        assert_eq!(rep.details, vec![expected_jp]);
+        assert!(!rep.details[0].contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn test_named_pipe_cancel_without_client_returns_promptly() {
+        let pipe_name = generate_pipe_name();
+        let server = NamedPipeServer::create(&pipe_name).unwrap();
+        let token = server.cancel_token();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            token.cancel_connect();
+        });
+        let res = server.accept_and_read(Some(std::process::id()), |_| {});
+        canceller.join().unwrap();
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_decode_worker_args_rejects_duplicate_pipe() {
+        let pipe_name = r"\\.\pipe\netprofile_1234_abcd_1".to_string();
+        let args = vec![
+            "--mode".into(),
+            "restore".into(),
+            "--pipe".into(),
+            pipe_name.clone(),
+            "--pipe".into(),
+            r"\\.\pipe\netprofile_1234_abcd_2".into(),
+            "--snapshot-data".into(),
+            "[Snapshot]".into(),
+        ];
+        assert!(decode_worker_args(&args).is_err());
+        assert_eq!(extract_unique_valid_pipe_name(&args), None);
+
+        let single_args = vec!["--pipe".into(), pipe_name.clone()];
+        assert_eq!(
+            extract_unique_valid_pipe_name(&single_args),
+            Some(pipe_name)
+        );
     }
 }

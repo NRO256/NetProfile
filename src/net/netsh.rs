@@ -133,6 +133,12 @@ pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err(NetError::new(format!(
                         "netsh コマンドがタイムアウトしました ({NETSH_COMMAND_TIMEOUT_SECS}秒): {}",
                         args.join(" ")
@@ -142,6 +148,13 @@ pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(NetError::new(format!("netsh 終了待機に失敗しました: {e}")));
             }
         }

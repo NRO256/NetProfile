@@ -7,7 +7,9 @@
 use netprofile_lib::model::ApplyReport;
 use netprofile_lib::net::WindowsNetworkBackend;
 use netprofile_lib::net::applier::{apply_profile, restore_snapshot};
-use netprofile_lib::net::ipc::{NamedPipeClient, WorkerCommand, decode_worker_args};
+use netprofile_lib::net::ipc::{
+    NamedPipeClient, WorkerCommand, decode_worker_args, extract_unique_valid_pipe_name,
+};
 
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
@@ -28,12 +30,11 @@ fn main() {
     let cmd = match decode_worker_args(&raw_args) {
         Ok(c) => c,
         Err(e) => {
-            // パイプ名が引数に有効指定されていればエラーレポートを返す
-            if let Some(pos) = raw_args.iter().position(|a| a == "--pipe")
-                && let Some(pipe_name) = raw_args.get(pos + 1)
-                && let Ok(client) = NamedPipeClient::connect(pipe_name)
+            // パイプ名が一意かつ有効指定されていればエラーレポートを返す
+            if let Some(pipe_name) = extract_unique_valid_pipe_name(&raw_args)
+                && let Ok(client) = NamedPipeClient::connect(&pipe_name)
             {
-                client.send_report(&ApplyReport {
+                let _ = client.send_report(&ApplyReport {
                     success: false,
                     rolled_back: false,
                     summary: format!("入力検証エラー: {}", e.message),
@@ -59,13 +60,13 @@ fn main() {
                 task.auto_rollback,
                 |prog| {
                     if let Some(c) = &client {
-                        c.send_progress(&prog);
+                        let _ = c.send_progress(&prog);
                     }
                 },
             );
             let exit_code = if report.success { 0 } else { 1 };
             if let Some(c) = &client {
-                c.send_report(&report);
+                let _ = c.send_report(&report);
             }
             std::process::exit(exit_code);
         }
@@ -78,12 +79,12 @@ fn main() {
                 .and_then(|name| NamedPipeClient::connect(name).ok());
             let report = restore_snapshot(&backend, &snapshot, |prog| {
                 if let Some(c) = &client {
-                    c.send_progress(&prog);
+                    let _ = c.send_progress(&prog);
                 }
             });
             let exit_code = if report.success { 0 } else { 1 };
             if let Some(c) = &client {
-                c.send_report(&report);
+                let _ = c.send_report(&report);
             }
             std::process::exit(exit_code);
         }

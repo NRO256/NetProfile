@@ -320,51 +320,71 @@ where
     }
 
     let h_proc = sei.h_process;
-    // SAFETY: 子プロセス PID を取得してパイプ接続元を厳密検証する。
-    let child_pid = if h_proc != 0 {
-        unsafe { GetProcessId(h_proc) }
-    } else {
-        0
-    };
-    let expected_pid = if child_pid != 0 {
-        Some(child_pid)
-    } else {
-        None
-    };
-
-    let reader_handle =
-        std::thread::spawn(move || server.accept_and_read(expected_pid, on_progress));
-
-    // 仕様書 §6.1: 親待機上限 180 秒
-    let mut exit_code: u32 = 1;
-    let mut timed_out = false;
-    if h_proc != 0 {
-        // SAFETY: 有効なプロセスハンドルを最大 180 秒待機する。
-        let wait_rc = unsafe { WaitForSingleObject(h_proc, 180_000) };
-        if wait_rc == WAIT_OBJECT_0 {
-            // SAFETY: 終了コードを取得。
-            unsafe {
-                GetExitCodeProcess(h_proc, &raw mut exit_code);
-            }
-        } else if wait_rc == WAIT_TIMEOUT {
-            timed_out = true;
-        }
+    if h_proc == 0 {
+        return WorkerLaunchOutcome::Failed(
+            "特権ワーカーのプロセスハンドルを取得できなかったため処理を中止しました。".into(),
+        );
+    }
+    // SAFETY: 子プロセス PID を取得してパイプ接続元を厳密検証する（失敗時はフェイルクローズド）。
+    let child_pid = unsafe { GetProcessId(h_proc) };
+    if child_pid == 0 {
         // SAFETY: プロセスハンドル解放。
         unsafe {
             CloseHandle(h_proc);
         }
+        return WorkerLaunchOutcome::Failed(
+            "特権ワーカーの PID を特定できないためセキュリティ保護により中止しました。".into(),
+        );
+    }
+
+    let cancel_token = server.cancel_token();
+    let (res_tx, res_rx) = std::sync::mpsc::channel();
+    let reader_handle = std::thread::spawn(move || {
+        let res = server.accept_and_read(Some(child_pid), on_progress);
+        let _ = res_tx.send(res);
+    });
+
+    // 仕様書 §6.1: 親待機上限 180 秒
+    let mut exit_code: u32 = 1;
+    let mut timed_out = false;
+    // SAFETY: 有効なプロセスハンドルを最大 180 秒待機する。
+    let wait_rc = unsafe { WaitForSingleObject(h_proc, 180_000) };
+    if wait_rc == WAIT_OBJECT_0 {
+        // SAFETY: 終了コードを取得。
+        unsafe {
+            GetExitCodeProcess(h_proc, &raw mut exit_code);
+        }
+    } else if wait_rc == WAIT_TIMEOUT {
+        timed_out = true;
+    }
+    // SAFETY: プロセスハンドル解放。
+    unsafe {
+        CloseHandle(h_proc);
     }
 
     if timed_out {
+        cancel_token.cancel_all();
+        let _ = reader_handle.join();
         return WorkerLaunchOutcome::Failed(
             "特権適用ワーカーがタイムアウトしました (180秒)。ネットワーク状態を再読込して確認してください。"
                 .to_string(),
         );
     }
 
-    match reader_handle.join() {
-        Ok(Ok(report)) => WorkerLaunchOutcome::Completed(report),
-        Ok(Err(e)) => {
+    // 子プロセス終了済みの場合、未接続 ConnectNamedPipe のみ即座にキャンセルし、既接続の読み切りは短時間待機する
+    cancel_token.cancel_connect();
+    let recv_res = match res_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(res) => Ok(res),
+        Err(_) => {
+            cancel_token.cancel_all();
+            Err(())
+        }
+    };
+    let join_res = reader_handle.join();
+
+    match (recv_res, join_res) {
+        (Ok(Ok(report)), Ok(())) => WorkerLaunchOutcome::Completed(report),
+        (Ok(Err(e)), Ok(())) => {
             if exit_code == 0 {
                 WorkerLaunchOutcome::Completed(ApplyReport {
                     success: true,
@@ -380,7 +400,12 @@ where
                 ))
             }
         }
-        Err(_) => WorkerLaunchOutcome::Failed("進捗受信スレッドでエラーが発生しました。".into()),
+        (Err(()), _) => WorkerLaunchOutcome::Failed(format!(
+            "特権ワーカー終了後、進捗パイプの完了待機がタイムアウトしました (終了コード: {exit_code})"
+        )),
+        (_, Err(_)) => {
+            WorkerLaunchOutcome::Failed("進捗受信スレッドでエラーが発生しました。".into())
+        }
     }
 }
 
