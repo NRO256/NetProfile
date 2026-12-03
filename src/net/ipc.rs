@@ -1025,7 +1025,17 @@ pub fn decode_worker_args(args: &[String]) -> Result<WorkerCommand, NetError> {
             "--adapter-guid" => adapter_guid = val.clone(),
             "--profile-id" => profile_id = val.clone(),
             "--profile-name" => profile_name = val.clone(),
-            "--auto-rollback" => auto_rollback = val == "1" || val.eq_ignore_ascii_case("true"),
+            "--auto-rollback" => {
+                auto_rollback = if val == "1" || val.eq_ignore_ascii_case("true") {
+                    true
+                } else if val == "0" || val.eq_ignore_ascii_case("false") {
+                    false
+                } else {
+                    return Err(NetError::new(
+                        "不正な --auto-rollback です（1/0/true/false を指定してください）。",
+                    ));
+                };
+            }
             "--v4-mode" => {
                 v4.ip_mode =
                     Ipv4Mode::parse(val).ok_or_else(|| NetError::new("不正な --v4-mode です。"))?;
@@ -1075,10 +1085,15 @@ pub fn decode_worker_args(args: &[String]) -> Result<WorkerCommand, NetError> {
                 );
             }
             "--v6-prefix" => {
-                v6.prefix_length = Some(
-                    val.parse::<u8>()
-                        .map_err(|_| NetError::new("不正な --v6-prefix です。"))?,
-                );
+                let p = val
+                    .parse::<u8>()
+                    .map_err(|_| NetError::new("不正な --v6-prefix です。"))?;
+                if !(1..=128).contains(&p) {
+                    return Err(NetError::new(
+                        "不正な --v6-prefix です（1〜128 を指定してください）。",
+                    ));
+                }
+                v6.prefix_length = Some(p);
             }
             "--v6-gw" => {
                 v6.gateway = Some(
@@ -1291,5 +1306,23 @@ mod tests {
             extract_unique_valid_pipe_name(&single_args),
             Some(pipe_name)
         );
+    }
+
+    #[test]
+    fn test_decode_worker_args_rejects_invalid_auto_rollback_and_v6_prefix() {
+        let base_ok = vec![
+            "--mode".into(),
+            "apply".into(),
+            "--adapter-guid".into(),
+            "{12345678-1234-1234-1234-123456789ABC}".into(),
+        ];
+
+        let mut bad_rb = base_ok.clone();
+        bad_rb.extend(["--auto-rollback".into(), "yes".into()]);
+        assert!(decode_worker_args(&bad_rb).is_err());
+
+        let mut bad_pref = base_ok;
+        bad_pref.extend(["--v6-prefix".into(), "129".into()]);
+        assert!(decode_worker_args(&bad_pref).is_err());
     }
 }

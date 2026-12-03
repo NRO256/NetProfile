@@ -11,14 +11,18 @@ pub use profile_store::{ProfileStore, SnapshotStore, profile_from_adapter};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static CACHED_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
@@ -92,24 +96,46 @@ pub fn is_reparse_point(_path: &Path) -> bool {
     false
 }
 
+/// 対象パスおよび存在するすべての親ディレクトリにリパースポイントが含まれていないか検証する。
+pub fn has_reparse_point_in_ancestors(path: &Path) -> bool {
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() {
+            break;
+        }
+        if is_reparse_point(p) {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+/// 解決済みデータディレクトリをキャッシュ付きで返す（ログ出力ごとのディスクプローブ抑止用）。
+pub fn resolve_data_dir_cached() -> &'static Path {
+    CACHED_DATA_DIR
+        .get_or_init(|| resolve_data_dir().0)
+        .as_path()
+}
+
 /// 一時ファイル作成 → `sync_all` → `MoveFileExW` でファイルを原子的に書き換える。
 pub fn atomic_write_file(dest: &Path, content: &[u8]) -> Result<(), String> {
-    if is_reparse_point(dest) {
+    if has_reparse_point_in_ancestors(dest) {
         return Err(
-            "保存先がシンボリックリンクまたはリパースポイントのため書き込みを拒否しました。"
+            "保存先または親ディレクトリにシンボリックリンク／リパースポイントが含まれているため書き込みを拒否しました。"
                 .to_string(),
         );
     }
     let parent = dest
         .parent()
         .ok_or_else(|| "保存先の親ディレクトリを特定できません。".to_string())?;
-    if is_reparse_point(parent) {
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("保存先ディレクトリの作成に失敗しました: {e}"))?;
+    if has_reparse_point_in_ancestors(parent) {
         return Err(
             "保存先ディレクトリがリパースポイントのため書き込みを拒否しました。".to_string(),
         );
     }
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("保存先ディレクトリの作成に失敗しました: {e}"))?;
 
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = dest
@@ -174,11 +200,21 @@ pub fn atomic_write_file(dest: &Path, content: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// エラーログをデータディレクトリへ追記する。
+/// エラーログをデータディレクトリへ追記する（リパースポイント非追従・キャッシュ済パス使用）。
 pub fn write_error_log(message: &str) {
-    let (dir, _) = resolve_data_dir();
+    let dir = resolve_data_dir_cached();
     let path = dir.join("netprofile_error.log");
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+    if has_reparse_point_in_ancestors(&path) {
+        return;
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    if let Ok(mut f) = opts.open(&path) {
         let _ = writeln!(f, "{message}");
     }
 }

@@ -11,7 +11,9 @@ use crate::config::atomic_write_file;
 use crate::model::{
     DnsMode, Ipv4Mode, Ipv4Profile, Ipv6Mode, Ipv6Profile, NetworkProfile, SnapshotRecord,
 };
-use crate::validation::{validate_adapter_guid, validate_profile, validate_profile_id};
+use crate::validation::{
+    is_valid_ipv4_subnet_mask, validate_adapter_guid, validate_profile, validate_profile_id,
+};
 
 /// プロファイル一覧ストア（出現順をそのまま並び順として保持）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -320,68 +322,55 @@ impl SnapshotStore {
             let val = v.trim();
             match key.as_str() {
                 "adapter_guid" => snap.adapter_guid = val.to_string(),
-                "adapter_name" => snap.adapter_name = val.to_string(),
-                "captured_at" => snap.captured_at = val.to_string(),
-                "v4_dhcp" => {
-                    if let Some(b) = parse_bool(val) {
-                        snap.v4_dhcp = b;
+                "adapter_name" => {
+                    if val.chars().any(|c| c.is_control()) {
+                        return None;
                     }
+                    snap.adapter_name = val.to_string();
                 }
+                "captured_at" => {
+                    if val.chars().any(|c| c.is_control()) {
+                        return None;
+                    }
+                    snap.captured_at = val.to_string();
+                }
+                "v4_dhcp" => snap.v4_dhcp = parse_bool(val)?,
                 "v4_addresses" => {
-                    snap.v4_addresses = val
-                        .split(',')
-                        .filter_map(|item| {
-                            let (ip_s, mask_s) = item.trim().split_once('/')?;
-                            Some((
-                                ip_s.parse::<Ipv4Addr>().ok()?,
-                                mask_s.parse::<Ipv4Addr>().ok()?,
-                            ))
-                        })
-                        .collect();
+                    snap.v4_addresses = parse_csv_list(val, |item| {
+                        let (ip_s, mask_s) = item.split_once('/')?;
+                        let ip = ip_s.trim().parse::<Ipv4Addr>().ok()?;
+                        let mask = mask_s.trim().parse::<Ipv4Addr>().ok()?;
+                        if ip.is_unspecified() || !is_valid_ipv4_subnet_mask(mask) {
+                            return None;
+                        }
+                        Some((ip, mask))
+                    })?;
                 }
                 "v4_gateways" => {
-                    snap.v4_gateways = val
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<Ipv4Addr>().ok())
-                        .collect();
+                    snap.v4_gateways = parse_csv_list(val, |s| s.parse::<Ipv4Addr>().ok())?;
                 }
-                "v4_dns_auto" => {
-                    if let Some(b) = parse_bool(val) {
-                        snap.v4_dns_auto = b;
-                    }
-                }
+                "v4_dns_auto" => snap.v4_dns_auto = parse_bool(val)?,
                 "v4_dns" => {
-                    snap.v4_dns = val
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<Ipv4Addr>().ok())
-                        .collect();
+                    snap.v4_dns = parse_csv_list(val, |s| s.parse::<Ipv4Addr>().ok())?;
                 }
-                "v6_router_discovery" => snap.v6_router_discovery = parse_bool(val),
+                "v6_router_discovery" => snap.v6_router_discovery = Some(parse_bool(val)?),
                 "v6_addresses" => {
-                    snap.v6_addresses = val
-                        .split(',')
-                        .filter_map(|item| {
-                            let (ip_s, pref_s) = item.trim().split_once('/')?;
-                            Some((ip_s.parse::<Ipv6Addr>().ok()?, pref_s.parse::<u8>().ok()?))
-                        })
-                        .collect();
+                    snap.v6_addresses = parse_csv_list(val, |item| {
+                        let (ip_s, pref_s) = item.split_once('/')?;
+                        let ip = ip_s.trim().parse::<Ipv6Addr>().ok()?;
+                        let pref = pref_s.trim().parse::<u8>().ok()?;
+                        if ip.is_unspecified() || !(1..=128).contains(&pref) {
+                            return None;
+                        }
+                        Some((ip, pref))
+                    })?;
                 }
                 "v6_gateways" => {
-                    snap.v6_gateways = val
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<Ipv6Addr>().ok())
-                        .collect();
+                    snap.v6_gateways = parse_csv_list(val, |s| s.parse::<Ipv6Addr>().ok())?;
                 }
-                "v6_dns_auto" => {
-                    if let Some(b) = parse_bool(val) {
-                        snap.v6_dns_auto = b;
-                    }
-                }
+                "v6_dns_auto" => snap.v6_dns_auto = parse_bool(val)?,
                 "v6_dns" => {
-                    snap.v6_dns = val
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<Ipv6Addr>().ok())
-                        .collect();
+                    snap.v6_dns = parse_csv_list(val, |s| s.parse::<Ipv6Addr>().ok())?;
                 }
                 _ => {}
             }
@@ -399,6 +388,25 @@ impl SnapshotStore {
     pub fn save_to_path(snap: &SnapshotRecord, path: &Path) -> Result<(), String> {
         atomic_write_file(path, Self::serialize(snap).as_bytes())
     }
+}
+
+fn parse_csv_list<T, F>(val: &str, mut f: F) -> Option<Vec<T>>
+where
+    F: FnMut(&str) -> Option<T>,
+{
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            return None;
+        }
+        out.push(f(item)?);
+    }
+    Some(out)
 }
 
 fn sanitize_ini_value(s: &str) -> String {
@@ -596,5 +604,17 @@ mod tests {
         let loaded = crate::config::AppConfig::load_from_path(&file);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_snapshot_store_parse_rejects_invalid_mask_prefix_and_control_chars() {
+        let bad_mask = "[Snapshot]\r\nadapter_guid={12345678-1234-1234-1234-123456789ABC}\r\nv4_addresses=192.168.1.10/255.0.255.0\r\n";
+        assert!(SnapshotStore::parse(bad_mask).is_none());
+
+        let bad_prefix = "[Snapshot]\r\nadapter_guid={12345678-1234-1234-1234-123456789ABC}\r\nv6_addresses=fd00::1/129\r\n";
+        assert!(SnapshotStore::parse(bad_prefix).is_none());
+
+        let bad_ctrl = "[Snapshot]\r\nadapter_guid={12345678-1234-1234-1234-123456789ABC}\r\nadapter_name=bad\x07name\r\n";
+        assert!(SnapshotStore::parse(bad_ctrl).is_none());
     }
 }

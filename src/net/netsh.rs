@@ -280,6 +280,42 @@ pub fn args_v4_dns_add(if_index: u32, dns: Ipv4Addr, index: u32) -> Vec<String> 
     ]
 }
 
+pub fn args_v6_show_interface(if_index: u32) -> Vec<String> {
+    vec![
+        "interface".into(),
+        "ipv6".into(),
+        "show".into(),
+        "interface".into(),
+        format!("interface={if_index}"),
+    ]
+}
+
+/// `netsh interface ipv6 show interface` の出力からルーター探索 (SLAAC/RA) の有効状態を解析する。
+pub fn parse_v6_router_discovery(output: &str) -> Option<bool> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let matches_key = lower.contains("router discovery")
+            || trimmed.contains("ルーター探索")
+            || trimmed.contains("ルータ探索");
+        if !matches_key {
+            continue;
+        }
+        let val = trimmed
+            .split_once(':')
+            .or_else(|| trimmed.split_once('：'))
+            .map(|(_, rhs)| rhs.trim())?;
+        let val_lower = val.to_ascii_lowercase();
+        if val_lower == "enabled" || val == "有効" {
+            return Some(true);
+        }
+        if val_lower == "disabled" || val == "無効" {
+            return Some(false);
+        }
+    }
+    None
+}
+
 pub fn args_v6_router_discovery(if_index: u32, enabled: bool) -> Vec<String> {
     vec![
         "interface".into(),
@@ -416,5 +452,17 @@ mod tests {
         );
         let a2 = args_v6_router_discovery(12, false);
         assert_eq!(a2[5], "routerdiscovery=disabled");
+    }
+
+    #[test]
+    fn test_parse_v6_router_discovery_en_and_ja() {
+        let ja = "インタフェース イーサネット パラメーター\r\nルーター探索                             : 有効\r\n";
+        assert_eq!(parse_v6_router_discovery(ja), Some(true));
+
+        let en =
+            "Interface Ethernet Parameters\r\nRouter Discovery                    : disabled\r\n";
+        assert_eq!(parse_v6_router_discovery(en), Some(false));
+
+        assert_eq!(parse_v6_router_discovery("unknown output"), None);
     }
 }

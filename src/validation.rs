@@ -284,14 +284,6 @@ pub fn validate_ipv4_profile(v4: &Ipv4Profile) -> Result<(), ValidationError> {
                 ));
             }
         }
-    } else if v4.secondary_dns.is_some()
-        && v4.primary_dns.is_none()
-        && v4.dns_mode == DnsMode::Manual
-    {
-        return Err(ValidationError::new(
-            "v4_dns1",
-            "IPv4 代替 DNS のみを指定することはできません。",
-        ));
     }
 
     Ok(())
