@@ -1,6 +1,8 @@
-//! メインウィンドウの DPI スケーリング対応レイアウト計算と ListView 列幅配分。
+//! メインウィンドウの DPI スケーリング対応レイアウト計算・再配置・ListView 列幅配分。
 
-use super::helpers::scale_dpi;
+use super::ffi::{GetClientRect, LVM_SETCOLUMNWIDTH, MoveWindow, RECT, SB_SETPARTS, SendMessageW};
+use super::helpers::{measure_text_width, scale_dpi};
+use super::state::AppState;
 
 /// ListView の 5 列（プロファイル名・IPv4・IPv6・紐付けアダプタ・メモ）の幅を算出する。
 pub fn compute_listview_column_widths(client_width: i32, dpi: u32) -> [i32; 5] {
@@ -28,6 +30,104 @@ pub fn distribute_button_widths(required: &[i32], total_avail: i32, gap: i32) ->
         .iter()
         .map(|&r| ((r as i64 * usable as i64) / sum_req as i64).max(40) as i32)
         .collect()
+}
+
+/// クライアント領域サイズと DPI に応じて全子コントロールを再配置する。
+pub fn relayout(state: &AppState) {
+    let mut rc = RECT::default();
+    // SAFETY: クライアント矩形取得。
+    unsafe {
+        if GetClientRect(state.hwnd_main, &raw mut rc) == 0 {
+            return;
+        }
+    }
+    let cw = rc.right - rc.left;
+    let ch = rc.bottom - rc.top;
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+
+    let dpi = state.dpi;
+    let s = |v: i32| scale_dpi(v, dpi);
+    let m = s(10);
+    let gap = s(8);
+    let row_h = s(28);
+    let btn_h = s(30);
+    let status_h = s(24);
+    let cur_info_h = s(122);
+
+    // 1. アダプタ選択行
+    let lbl_w = s(172);
+    let refresh_w = s(96);
+    let combo_w = (cw - m * 2 - lbl_w - refresh_w - gap * 2).max(s(120));
+    // SAFETY: 各子コントロールの座標更新。
+    unsafe {
+        MoveWindow(state.hwnd_lbl_adapter, m, m + s(4), lbl_w, s(22), 1);
+        MoveWindow(
+            state.hwnd_combo_adapter,
+            m + lbl_w + gap,
+            m,
+            combo_w,
+            s(240),
+            1,
+        );
+        MoveWindow(
+            state.hwnd_btn_refresh,
+            cw - m - refresh_w,
+            m,
+            refresh_w,
+            row_h,
+            1,
+        );
+
+        // 2. 現在のネットワーク設定パネル（読み取り専用 EDIT）
+        let cur_y = m + row_h + gap;
+        MoveWindow(state.hwnd_edit_current, m, cur_y, cw - m * 2, cur_info_h, 1);
+
+        // 3. プロファイル一覧 ListView
+        let list_y = cur_y + cur_info_h + gap;
+        let btn_y = ch - status_h - m - btn_h;
+        let list_h = (btn_y - gap - list_y).max(s(120));
+        MoveWindow(state.hwnd_list_profiles, m, list_y, cw - m * 2, list_h, 1);
+
+        let col_widths = compute_listview_column_widths(cw - m * 2, dpi);
+        for (idx, w) in col_widths.iter().enumerate() {
+            SendMessageW(
+                state.hwnd_list_profiles,
+                LVM_SETCOLUMNWIDTH,
+                idx,
+                *w as isize,
+            );
+        }
+
+        // 4. 下部アクションボタン行（実測文字幅ベース配分）
+        let btns = [
+            (state.hwnd_btn_apply, "適用(&A)"),
+            (state.hwnd_btn_new, "新規(&N)"),
+            (state.hwnd_btn_from_current, "現在値から作成(&C)"),
+            (state.hwnd_btn_edit, "編集(&E)"),
+            (state.hwnd_btn_duplicate, "複製(&D)"),
+            (state.hwnd_btn_delete, "削除(&X)"),
+            (state.hwnd_btn_restore, "直前へ戻す(&Z)"),
+        ];
+        let pad = s(22);
+        let req: Vec<i32> = btns
+            .iter()
+            .map(|(_, label)| measure_text_width(state.hwnd_main, state.hfont, label) + pad)
+            .collect();
+        let widths = distribute_button_widths(&req, cw - m * 2, gap);
+        let mut bx = m;
+        for ((hbtn, _), bw) in btns.iter().zip(widths.iter()) {
+            MoveWindow(*hbtn, bx, btn_y, *bw, btn_h, 1);
+            bx += *bw + gap;
+        }
+
+        // 5. ステータスバー（2ペイン）
+        MoveWindow(state.hwnd_status, 0, ch - status_h, cw, status_h, 1);
+        let right_w = s(240);
+        let parts = [(cw - right_w).max(s(160)), -1];
+        SendMessageW(state.hwnd_status, SB_SETPARTS, 2, parts.as_ptr() as isize);
+    }
 }
 
 #[cfg(test)]

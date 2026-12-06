@@ -8,7 +8,7 @@ use netprofile_lib::config::{AppConfig, ProfileStore};
 use netprofile_lib::model::{ApplyReport, ApplyStepProgress, NetworkAdapterInfo, SnapshotRecord};
 
 use super::a11y::notify_screen_reader;
-use super::controls::sync_menu_states;
+use super::controls::{MenuSyncState, sync_menu_states};
 use super::ffi::{
     DeleteObject, EnableWindow, GetFocus, HFONT, HMENU, HWND, LVM_GETNEXTITEM, LVNI_SELECTED,
     SB_SETTEXTW, SendMessageW, SetFocus, UINT, WM_SETFONT,
@@ -43,6 +43,18 @@ pub fn show_pending_modal(modal: PendingModal) {
             show_message_box(hwnd, &title, &body, flags);
         }
     }
+}
+
+pub struct AppInitParams {
+    pub hwnd_main: HWND,
+    pub hmenu: HMENU,
+    pub hfont: HFONT,
+    pub dpi: u32,
+    pub data_dir: PathBuf,
+    pub is_fallback_dir: bool,
+    pub config: AppConfig,
+    pub store: ProfileStore,
+    pub last_snapshot: Option<SnapshotRecord>,
 }
 
 pub struct AppState {
@@ -190,15 +202,17 @@ impl AppState {
 
         sync_menu_states(
             self.hmenu,
-            self.is_busy,
-            has_adapter,
-            has_sel,
-            can_up,
-            can_down,
-            has_snap,
-            self.config.show_all_adapters,
-            self.config.sound_enabled,
-            self.config.confirm_before_apply,
+            &MenuSyncState {
+                is_busy: self.is_busy,
+                has_adapter,
+                has_selection: has_sel,
+                can_move_up: can_up,
+                can_move_down: can_down,
+                has_snapshot: has_snap,
+                show_all: self.config.show_all_adapters,
+                sound_enabled: self.config.sound_enabled,
+                confirm_before_apply: self.config.confirm_before_apply,
+            },
         );
         self.update_status_right();
     }
@@ -251,29 +265,18 @@ impl AppState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_initial(
-        hwnd_main: HWND,
-        hmenu: HMENU,
-        hfont: HFONT,
-        dpi: u32,
-        data_dir: PathBuf,
-        is_fallback_dir: bool,
-        config: AppConfig,
-        store: ProfileStore,
-        last_snapshot: Option<SnapshotRecord>,
-    ) -> Self {
+    pub fn new_initial(params: AppInitParams) -> Self {
         Self {
-            hwnd_main,
-            hmenu,
-            hfont,
-            dpi,
+            hwnd_main: params.hwnd_main,
+            hmenu: params.hmenu,
+            hfont: params.hfont,
+            dpi: params.dpi,
             is_admin: is_elevated_admin(),
-            data_dir,
-            is_fallback_dir,
-            config,
-            store,
-            last_snapshot,
+            data_dir: params.data_dir,
+            is_fallback_dir: params.is_fallback_dir,
+            config: params.config,
+            store: params.store,
+            last_snapshot: params.last_snapshot,
             adapters: Vec::new(),
             selected_adapter_idx: None,
             is_busy: false,

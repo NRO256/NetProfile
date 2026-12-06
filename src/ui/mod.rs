@@ -36,9 +36,10 @@ use ffi::{
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use helpers::{get_window_dpi, scale_dpi, set_sound_enabled, to_wide};
-use state::{AppState, set_app_state, with_state};
+use layout::relayout;
+use state::{AppInitParams, AppState, set_app_state, with_state};
 use theme::{apply_explorer_theme, create_ui_font};
-use wndproc::{main_wnd_proc, relayout};
+use wndproc::main_wnd_proc;
 
 const MAIN_WINDOW_CLASS: &str = "NetProfileMainWindowClass";
 
@@ -160,7 +161,7 @@ pub fn run_app() -> Result<(), String> {
     let hfont = create_ui_font(dpi);
     let maximized = config.window_maximized;
 
-    let mut state = AppState::new_initial(
+    let mut state = AppState::new_initial(AppInitParams {
         hwnd_main,
         hmenu,
         hfont,
@@ -170,7 +171,7 @@ pub fn run_app() -> Result<(), String> {
         config,
         store,
         last_snapshot,
-    );
+    });
     create_child_controls(&mut state, hinst);
     relayout(&state);
     set_app_state(state);

@@ -161,20 +161,21 @@ pub fn build_context_menu(has_selection: bool, can_up: bool, can_down: bool) -> 
     }
 }
 
+/// メニュー項目の有効・チェック同期入力状態。
+pub struct MenuSyncState {
+    pub is_busy: bool,
+    pub has_adapter: bool,
+    pub has_selection: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+    pub has_snapshot: bool,
+    pub show_all: bool,
+    pub sound_enabled: bool,
+    pub confirm_before_apply: bool,
+}
+
 /// メニュー項目の有効・チェック状態を同期する。
-#[allow(clippy::too_many_arguments)]
-pub fn sync_menu_states(
-    hmenu: HMENU,
-    is_busy: bool,
-    has_adapter: bool,
-    has_selection: bool,
-    can_move_up: bool,
-    can_move_down: bool,
-    has_snapshot: bool,
-    show_all: bool,
-    sound_enabled: bool,
-    confirm_before_apply: bool,
-) {
+pub fn sync_menu_states(hmenu: HMENU, state: &MenuSyncState) {
     if hmenu == 0 {
         return;
     }
@@ -193,28 +194,32 @@ pub fn sync_menu_states(
         );
     };
 
-    set_en(IDM_FILE_APPLY, !is_busy && has_adapter && has_selection);
-    set_en(IDM_FILE_RESTORE, !is_busy && has_snapshot);
-    set_en(IDM_FILE_IMPORT, !is_busy);
-    set_en(IDM_FILE_EXPORT, !is_busy);
-    set_en(IDM_FILE_EXIT, !is_busy);
-    set_en(IDM_EDIT_NEW, !is_busy);
-    set_en(IDM_EDIT_FROM_CURRENT, !is_busy && has_adapter);
-    set_en(IDM_EDIT_EDIT, !is_busy && has_selection);
-    set_en(IDM_EDIT_DUPLICATE, !is_busy && has_selection);
-    set_en(IDM_EDIT_MOVE_UP, !is_busy && can_move_up);
-    set_en(IDM_EDIT_MOVE_DOWN, !is_busy && can_move_down);
-    set_en(IDM_EDIT_DELETE, !is_busy && has_selection);
-    set_en(IDM_NET_REFRESH, !is_busy);
-    set_en(IDM_NET_SHOW_ALL, !is_busy);
-    set_en(IDM_NET_COPY_CURRENT, !is_busy && has_adapter);
-    set_en(IDM_TOOL_OPEN_DIR, !is_busy);
-    set_en(IDM_HELP_SHORTCUTS, !is_busy);
-    set_en(IDM_HELP_ABOUT, !is_busy);
+    let not_busy = !state.is_busy;
+    set_en(
+        IDM_FILE_APPLY,
+        not_busy && state.has_adapter && state.has_selection,
+    );
+    set_en(IDM_FILE_RESTORE, not_busy && state.has_snapshot);
+    set_en(IDM_FILE_IMPORT, not_busy);
+    set_en(IDM_FILE_EXPORT, not_busy);
+    set_en(IDM_FILE_EXIT, not_busy);
+    set_en(IDM_EDIT_NEW, not_busy);
+    set_en(IDM_EDIT_FROM_CURRENT, not_busy && state.has_adapter);
+    set_en(IDM_EDIT_EDIT, not_busy && state.has_selection);
+    set_en(IDM_EDIT_DUPLICATE, not_busy && state.has_selection);
+    set_en(IDM_EDIT_MOVE_UP, not_busy && state.can_move_up);
+    set_en(IDM_EDIT_MOVE_DOWN, not_busy && state.can_move_down);
+    set_en(IDM_EDIT_DELETE, not_busy && state.has_selection);
+    set_en(IDM_NET_REFRESH, not_busy);
+    set_en(IDM_NET_SHOW_ALL, not_busy);
+    set_en(IDM_NET_COPY_CURRENT, not_busy && state.has_adapter);
+    set_en(IDM_TOOL_OPEN_DIR, not_busy);
+    set_en(IDM_HELP_SHORTCUTS, not_busy);
+    set_en(IDM_HELP_ABOUT, not_busy);
 
-    set_chk(IDM_NET_SHOW_ALL, show_all);
-    set_chk(IDM_TOOL_SOUND, sound_enabled);
-    set_chk(IDM_TOOL_CONFIRM, confirm_before_apply);
+    set_chk(IDM_NET_SHOW_ALL, state.show_all);
+    set_chk(IDM_TOOL_SOUND, state.sound_enabled);
+    set_chk(IDM_TOOL_CONFIRM, state.confirm_before_apply);
 }
 
 #[cfg(test)]
