@@ -142,49 +142,9 @@ pub fn list_adapters_runtime(include_all: bool) -> Result<Vec<NetworkAdapterInfo
 
     #[cfg(windows)]
     {
-        let flags = GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS;
-        let word_bytes = std::mem::size_of::<u64>();
-        let mut buf: Vec<u64> = vec![0u64; (32 * 1024usize).div_ceil(word_bytes)];
-        let mut buf_len: u32 = (buf.len() * word_bytes) as u32;
-        let mut succeeded = false;
-
-        for _ in 0..4 {
-            // SAFETY: Vec<u64> により 8 バイト境界アライメントを保証したまま GetAdaptersAddresses を呼び出す。
-            let rc = unsafe {
-                GetAdaptersAddresses(
-                    AF_UNSPEC,
-                    flags,
-                    std::ptr::null_mut(),
-                    buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
-                    &raw mut buf_len,
-                )
-            };
-            if rc == ERROR_SUCCESS {
-                succeeded = true;
-                break;
-            }
-            if rc == ERROR_NO_DATA {
-                return Ok(Vec::new());
-            }
-            if rc == ERROR_BUFFER_OVERFLOW {
-                let words = (buf_len as usize).div_ceil(word_bytes).max(1);
-                buf.resize(words, 0);
-                buf_len = (buf.len() * word_bytes) as u32;
-                continue;
-            }
-            return Err(NetError::new(format!(
-                "GetAdaptersAddresses に失敗しました (エラーコード: {rc})"
-            )));
-        }
-
-        if !succeeded {
-            return Err(NetError::new(
-                "GetAdaptersAddresses のバッファ確保リトライ上限を超過しました。",
-            ));
-        }
-        if buf_len == 0 {
+        let Some((buf, _buf_len)) = query_adapters_buffer()? else {
             return Ok(Vec::new());
-        }
+        };
 
         let mut results = Vec::new();
         let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
@@ -192,95 +152,8 @@ pub fn list_adapters_runtime(include_all: bool) -> Result<Vec<NetworkAdapterInfo
         while !cur.is_null() {
             // SAFETY: GetAdaptersAddresses が構築した有効な連結リストノードを読み取る。
             let node = unsafe { &*cur };
-            let if_type = node.if_type;
-
-            let is_standard_nic =
-                if_type == IF_TYPE_ETHERNET_CSMACD || if_type == IF_TYPE_IEEE80211;
-            let skip = !include_all
-                && (if_type == IF_TYPE_SOFTWARE_LOOPBACK
-                    || if_type == IF_TYPE_TUNNEL
-                    || !is_standard_nic);
-
-            if !skip {
-                let adapter_guid = read_ansi_str(node.adapter_name);
-                let friendly_name = read_wide_str(node.friendly_name);
-                let description = read_wide_str(node.description);
-                let oper_up = node.oper_status == IF_OPER_STATUS_UP;
-                let ipv4_dhcp_enabled = (node.flags & IP_ADAPTER_DHCP_ENABLED) != 0;
-
-                let mut ipv4_addresses = Vec::new();
-                let mut ipv6_addresses = Vec::new();
-                let mut ipv6_link_local = Vec::new();
-                let mut u_ptr = node.first_unicast_address;
-                while !u_ptr.is_null() {
-                    // SAFETY: 有効なユニキャストアドレス連結リストノード。
-                    let u_node = unsafe { &*u_ptr };
-                    if let Some(ip) = extract_sockaddr_ip(&u_node.address) {
-                        match ip {
-                            std::net::IpAddr::V4(v4) => {
-                                ipv4_addresses.push((v4, u_node.on_link_prefix_length));
-                            }
-                            std::net::IpAddr::V6(v6) => {
-                                if is_ipv6_link_local(v6) {
-                                    ipv6_link_local.push(v6);
-                                } else {
-                                    ipv6_addresses.push((v6, u_node.on_link_prefix_length));
-                                }
-                            }
-                        }
-                    }
-                    u_ptr = u_node.next;
-                }
-
-                let mut ipv4_gateways = Vec::new();
-                let mut ipv6_gateways = Vec::new();
-                let mut g_ptr = node.first_gateway_address;
-                while !g_ptr.is_null() {
-                    // SAFETY: 有効なゲートウェイ連結リストノード。
-                    let g_node = unsafe { &*g_ptr };
-                    if let Some(ip) = extract_sockaddr_ip(&g_node.address) {
-                        match ip {
-                            std::net::IpAddr::V4(v4) => ipv4_gateways.push(v4),
-                            std::net::IpAddr::V6(v6) => ipv6_gateways.push(v6),
-                        }
-                    }
-                    g_ptr = g_node.next;
-                }
-
-                let mut ipv4_dns_servers = Vec::new();
-                let mut ipv6_dns_servers = Vec::new();
-                let mut d_ptr = node.first_dns_server_address;
-                while !d_ptr.is_null() {
-                    // SAFETY: 有効な DNS サーバー連結リストノード。
-                    let d_node = unsafe { &*d_ptr };
-                    if let Some(ip) = extract_sockaddr_ip(&d_node.address) {
-                        match ip {
-                            std::net::IpAddr::V4(v4) => ipv4_dns_servers.push(v4),
-                            std::net::IpAddr::V6(v6) => ipv6_dns_servers.push(v6),
-                        }
-                    }
-                    d_ptr = d_node.next;
-                }
-
-                results.push(NetworkAdapterInfo {
-                    interface_index: node.if_index,
-                    ipv6_interface_index: node.ipv6_if_index,
-                    interface_luid: node.luid,
-                    adapter_guid,
-                    friendly_name,
-                    description,
-                    if_type,
-                    oper_up,
-                    ipv4_dhcp_enabled,
-                    ipv4_addresses,
-                    ipv4_gateways,
-                    ipv4_dns_servers,
-                    ipv6_addresses,
-                    ipv6_link_local,
-                    ipv6_gateways,
-                    ipv6_dns_servers,
-                    from_offline_store: false,
-                });
+            if should_include_adapter(node.if_type, include_all) {
+                results.push(parse_adapter_node(node));
             }
             cur = node.next;
         }
@@ -293,6 +166,163 @@ pub fn list_adapters_runtime(include_all: bool) -> Result<Vec<NetworkAdapterInfo
         });
 
         Ok(results)
+    }
+}
+
+#[cfg(windows)]
+fn query_adapters_buffer() -> Result<Option<(Vec<u64>, u32)>, NetError> {
+    let flags = GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS;
+    let word_bytes = std::mem::size_of::<u64>();
+    let mut buf: Vec<u64> = vec![0u64; (32 * 1024usize).div_ceil(word_bytes)];
+    let mut buf_len: u32 = (buf.len() * word_bytes) as u32;
+
+    for _ in 0..4 {
+        // SAFETY: Vec<u64> により 8 バイト境界アライメントを保証したまま GetAdaptersAddresses を呼び出す。
+        let rc = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC,
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &raw mut buf_len,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            return Ok(if buf_len == 0 {
+                None
+            } else {
+                Some((buf, buf_len))
+            });
+        }
+        if rc == ERROR_NO_DATA {
+            return Ok(None);
+        }
+        if rc == ERROR_BUFFER_OVERFLOW {
+            let words = (buf_len as usize).div_ceil(word_bytes).max(1);
+            buf.resize(words, 0);
+            buf_len = (buf.len() * word_bytes) as u32;
+            continue;
+        }
+        return Err(NetError::new(format!(
+            "GetAdaptersAddresses に失敗しました (エラーコード: {rc})"
+        )));
+    }
+
+    Err(NetError::new(
+        "GetAdaptersAddresses のバッファ確保リトライ上限を超過しました。",
+    ))
+}
+
+#[cfg(windows)]
+fn should_include_adapter(if_type: u32, include_all: bool) -> bool {
+    let is_standard_nic = if_type == IF_TYPE_ETHERNET_CSMACD || if_type == IF_TYPE_IEEE80211;
+    include_all
+        || !(if_type == IF_TYPE_SOFTWARE_LOOPBACK || if_type == IF_TYPE_TUNNEL || !is_standard_nic)
+}
+
+#[cfg(windows)]
+struct UnicastAddresses {
+    ipv4: Vec<(Ipv4Addr, u8)>,
+    ipv6: Vec<(Ipv6Addr, u8)>,
+    ipv6_link_local: Vec<Ipv6Addr>,
+}
+
+#[cfg(windows)]
+fn collect_unicast_addresses(first: *mut IP_ADAPTER_UNICAST_ADDRESS_LH) -> UnicastAddresses {
+    let mut out = UnicastAddresses {
+        ipv4: Vec::new(),
+        ipv6: Vec::new(),
+        ipv6_link_local: Vec::new(),
+    };
+    let mut u_ptr = first;
+    while !u_ptr.is_null() {
+        // SAFETY: 有効なユニキャストアドレス連結リストノード。
+        let u_node = unsafe { &*u_ptr };
+        if let Some(ip) = extract_sockaddr_ip(&u_node.address) {
+            match ip {
+                std::net::IpAddr::V4(v4) => {
+                    out.ipv4.push((v4, u_node.on_link_prefix_length));
+                }
+                std::net::IpAddr::V6(v6) => {
+                    if is_ipv6_link_local(v6) {
+                        out.ipv6_link_local.push(v6);
+                    } else {
+                        out.ipv6.push((v6, u_node.on_link_prefix_length));
+                    }
+                }
+            }
+        }
+        u_ptr = u_node.next;
+    }
+    out
+}
+
+#[cfg(windows)]
+fn collect_gateway_addresses(
+    first: *mut IP_ADAPTER_GATEWAY_ADDRESS_LH,
+) -> (Vec<Ipv4Addr>, Vec<Ipv6Addr>) {
+    let mut ipv4_gateways = Vec::new();
+    let mut ipv6_gateways = Vec::new();
+    let mut g_ptr = first;
+    while !g_ptr.is_null() {
+        // SAFETY: 有効なゲートウェイ連結リストノード。
+        let g_node = unsafe { &*g_ptr };
+        if let Some(ip) = extract_sockaddr_ip(&g_node.address) {
+            match ip {
+                std::net::IpAddr::V4(v4) => ipv4_gateways.push(v4),
+                std::net::IpAddr::V6(v6) => ipv6_gateways.push(v6),
+            }
+        }
+        g_ptr = g_node.next;
+    }
+    (ipv4_gateways, ipv6_gateways)
+}
+
+#[cfg(windows)]
+fn collect_dns_addresses(
+    first: *mut IP_ADAPTER_DNS_SERVER_ADDRESS_XP,
+) -> (Vec<Ipv4Addr>, Vec<Ipv6Addr>) {
+    let mut ipv4_dns_servers = Vec::new();
+    let mut ipv6_dns_servers = Vec::new();
+    let mut d_ptr = first;
+    while !d_ptr.is_null() {
+        // SAFETY: 有効な DNS サーバー連結リストノード。
+        let d_node = unsafe { &*d_ptr };
+        if let Some(ip) = extract_sockaddr_ip(&d_node.address) {
+            match ip {
+                std::net::IpAddr::V4(v4) => ipv4_dns_servers.push(v4),
+                std::net::IpAddr::V6(v6) => ipv6_dns_servers.push(v6),
+            }
+        }
+        d_ptr = d_node.next;
+    }
+    (ipv4_dns_servers, ipv6_dns_servers)
+}
+
+#[cfg(windows)]
+fn parse_adapter_node(node: &IP_ADAPTER_ADDRESSES_LH) -> NetworkAdapterInfo {
+    let unicast = collect_unicast_addresses(node.first_unicast_address);
+    let (ipv4_gateways, ipv6_gateways) = collect_gateway_addresses(node.first_gateway_address);
+    let (ipv4_dns_servers, ipv6_dns_servers) = collect_dns_addresses(node.first_dns_server_address);
+
+    NetworkAdapterInfo {
+        interface_index: node.if_index,
+        ipv6_interface_index: node.ipv6_if_index,
+        interface_luid: node.luid,
+        adapter_guid: read_ansi_str(node.adapter_name),
+        friendly_name: read_wide_str(node.friendly_name),
+        description: read_wide_str(node.description),
+        if_type: node.if_type,
+        oper_up: node.oper_status == IF_OPER_STATUS_UP,
+        ipv4_dhcp_enabled: (node.flags & IP_ADAPTER_DHCP_ENABLED) != 0,
+        ipv4_addresses: unicast.ipv4,
+        ipv4_gateways,
+        ipv4_dns_servers,
+        ipv6_addresses: unicast.ipv6,
+        ipv6_link_local: unicast.ipv6_link_local,
+        ipv6_gateways,
+        ipv6_dns_servers,
+        from_offline_store: false,
     }
 }
 

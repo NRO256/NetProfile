@@ -217,6 +217,51 @@ fn read_dword(hkey: isize, name: &str) -> Option<u32> {
     }
 }
 
+#[cfg(windows)]
+fn read_reg_u16_words(hkey: isize, name: &str, allowed_types: &[u32]) -> Option<Vec<u16>> {
+    let w = to_wide(name);
+    let mut ty: u32 = 0;
+    let mut size: u32 = 0;
+    // SAFETY: サイズ問い合わせ。
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            w.as_ptr(),
+            std::ptr::null_mut(),
+            &raw mut ty,
+            std::ptr::null_mut(),
+            &raw mut size,
+        )
+    };
+    if rc != 0 || !allowed_types.contains(&ty) || size == 0 || size > 65536 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    // SAFETY: 確保済みバッファへ文字列を読み取る。
+    let rc2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            w.as_ptr(),
+            std::ptr::null_mut(),
+            &raw mut ty,
+            buf.as_mut_ptr(),
+            &raw mut size,
+        )
+    };
+    if rc2 != 0 {
+        return None;
+    }
+    let actual_len = (size as usize).min(buf.len());
+    Some(
+        buf[..actual_len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect(),
+    )
+}
+
 fn read_sz(hkey: isize, name: &str) -> Option<String> {
     #[cfg(not(windows))]
     {
@@ -225,46 +270,9 @@ fn read_sz(hkey: isize, name: &str) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        let w = to_wide(name);
-        let mut ty: u32 = 0;
-        let mut size: u32 = 0;
-        // SAFETY: サイズ問い合わせ。
-        let rc = unsafe {
-            RegQueryValueExW(
-                hkey,
-                w.as_ptr(),
-                std::ptr::null_mut(),
-                &raw mut ty,
-                std::ptr::null_mut(),
-                &raw mut size,
-            )
-        };
-        if rc != 0 || ty != REG_SZ || size == 0 || size > 65536 {
-            return None;
-        }
-        let mut buf = vec![0u8; size as usize];
-        // SAFETY: 確保済みバッファへ文字列を読み取る。
-        let rc2 = unsafe {
-            RegQueryValueExW(
-                hkey,
-                w.as_ptr(),
-                std::ptr::null_mut(),
-                &raw mut ty,
-                buf.as_mut_ptr(),
-                &raw mut size,
-            )
-        };
-        if rc2 != 0 {
-            return None;
-        }
-        let u16s: Vec<u16> = buf
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .take_while(|&ch| ch != 0)
-            .collect();
-        Some(String::from_utf16_lossy(&u16s))
+        let words = read_reg_u16_words(hkey, name, &[REG_SZ])?;
+        let end = words.iter().position(|&ch| ch == 0).unwrap_or(words.len());
+        Some(String::from_utf16_lossy(&words[..end]))
     }
 }
 
@@ -276,45 +284,11 @@ fn read_multi_sz(hkey: isize, name: &str) -> Vec<String> {
     }
     #[cfg(windows)]
     {
-        let w = to_wide(name);
-        let mut ty: u32 = 0;
-        let mut size: u32 = 0;
-        // SAFETY: サイズ問い合わせ。
-        let rc = unsafe {
-            RegQueryValueExW(
-                hkey,
-                w.as_ptr(),
-                std::ptr::null_mut(),
-                &raw mut ty,
-                std::ptr::null_mut(),
-                &raw mut size,
-            )
-        };
-        if rc != 0 || (ty != REG_MULTI_SZ && ty != REG_SZ) || size == 0 || size > 65536 {
+        let Some(words) = read_reg_u16_words(hkey, name, &[REG_MULTI_SZ, REG_SZ]) else {
             return Vec::new();
-        }
-        let mut buf = vec![0u8; size as usize];
-        // SAFETY: 確保済みバッファへ複数文字列を読み取る。
-        let rc2 = unsafe {
-            RegQueryValueExW(
-                hkey,
-                w.as_ptr(),
-                std::ptr::null_mut(),
-                &raw mut ty,
-                buf.as_mut_ptr(),
-                &raw mut size,
-            )
         };
-        if rc2 != 0 {
-            return Vec::new();
-        }
-        let u16s: Vec<u16> = buf
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        u16s.split(|&ch| ch == 0)
+        words
+            .split(|&ch| ch == 0)
             .filter(|slice| !slice.is_empty())
             .map(String::from_utf16_lossy)
             .collect()

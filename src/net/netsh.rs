@@ -104,6 +104,21 @@ fn read_capped<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
     out
 }
 
+fn terminate_and_join(
+    child: &mut std::process::Child,
+    stdout_handle: Option<std::thread::JoinHandle<Vec<u8>>>,
+    stderr_handle: Option<std::thread::JoinHandle<Vec<u8>>>,
+) {
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+}
+
 /// `netsh.exe` を絶対パス・非表示・並列パイプ読取・20秒タイムアウトで実行する。
 pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
     let netsh = resolve_netsh_path()?;
@@ -131,14 +146,7 @@ pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
+                    terminate_and_join(&mut child, stdout_handle, stderr_handle);
                     return Err(NetError::new(format!(
                         "netsh コマンドがタイムアウトしました ({NETSH_COMMAND_TIMEOUT_SECS}秒): {}",
                         args.join(" ")
@@ -147,14 +155,7 @@ pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(h) = stdout_handle {
-                    let _ = h.join();
-                }
-                if let Some(h) = stderr_handle {
-                    let _ = h.join();
-                }
+                terminate_and_join(&mut child, stdout_handle, stderr_handle);
                 return Err(NetError::new(format!("netsh 終了待機に失敗しました: {e}")));
             }
         }
