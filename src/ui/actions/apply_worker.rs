@@ -1,0 +1,370 @@
+//! 適用対象解決・非同期 UAC 特権ワーカー起動・スナップショット復元・イベント回収。
+
+use std::sync::mpsc;
+
+use netprofile_lib::config::SnapshotStore;
+use netprofile_lib::model::{ApplyTask, NetworkAdapterInfo, NetworkProfile};
+use netprofile_lib::net::ipc::{encode_apply_args, encode_restore_args};
+
+use super::super::ffi::{
+    HWND, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, PostMessageW, WM_APP_APPLY_DONE,
+    WM_APP_APPLY_PROGRESS,
+};
+use super::super::helpers::{
+    WorkerLaunchOutcome, ask_confirm_default_no, play_sound_error, play_sound_success,
+    run_privileged_worker, show_message_box,
+};
+use super::super::state::{
+    AppState, PendingModal, WorkerUiEvent, show_pending_modal, with_state, with_state_mut,
+};
+use super::adapter::refresh_adapters;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyTargetResolution {
+    Matched(NetworkAdapterInfo),
+    PreferredDiffers {
+        preferred: NetworkAdapterInfo,
+        selected: Box<NetworkAdapterInfo>,
+    },
+    PreferredMissing {
+        preferred_guid: String,
+    },
+}
+
+/// プロファイルの `preferred_adapter_guid` と現在選択 NIC から安全な適用対象を決定する（無言誤爆防止）。
+pub fn resolve_apply_target(
+    profile: &NetworkProfile,
+    selected_adapter: &NetworkAdapterInfo,
+    adapters: &[NetworkAdapterInfo],
+) -> ApplyTargetResolution {
+    let Some(pref_guid) = profile.preferred_adapter_guid.as_deref() else {
+        return ApplyTargetResolution::Matched(selected_adapter.clone());
+    };
+    if selected_adapter
+        .adapter_guid
+        .eq_ignore_ascii_case(pref_guid)
+    {
+        return ApplyTargetResolution::Matched(selected_adapter.clone());
+    }
+    match adapters
+        .iter()
+        .find(|a| a.adapter_guid.eq_ignore_ascii_case(pref_guid))
+    {
+        Some(preferred) => ApplyTargetResolution::PreferredDiffers {
+            preferred: preferred.clone(),
+            selected: Box::new(selected_adapter.clone()),
+        },
+        None => ApplyTargetResolution::PreferredMissing {
+            preferred_guid: pref_guid.to_string(),
+        },
+    }
+}
+
+/// 選択中のプロファイルを対象アダプタへ非同期 UAC 昇格適用する。
+pub fn action_apply_selected_profile() {
+    let prep = with_state(|s| {
+        if s.is_busy {
+            return None;
+        }
+        let idx = s.selected_profile_index()?;
+        let prof = s.store.profiles[idx].clone();
+        let selected_adapter = s.selected_adapter()?.clone();
+        let resolution = resolve_apply_target(&prof, &selected_adapter, &s.adapters);
+
+        Some((
+            s.hwnd_main,
+            prof,
+            resolution,
+            s.config.confirm_before_apply,
+            s.config.auto_rollback_on_failure,
+        ))
+    })
+    .flatten();
+
+    let Some((hwnd, prof, resolution, confirm, auto_rollback)) = prep else {
+        return;
+    };
+
+    let target_adapter = match resolution {
+        ApplyTargetResolution::Matched(adapter) => {
+            if confirm {
+                let body = format!(
+                    "以下のプロファイルを適用しますか？\r\n\r\nプロファイル: {}\r\n対象アダプタ: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
+                    prof.name,
+                    adapter.display_label(),
+                    prof.ipv4.summary(),
+                    prof.ipv6.summary()
+                );
+                if !ask_confirm_default_no(hwnd, "プロファイル適用の確認", &body) {
+                    return;
+                }
+            }
+            adapter
+        }
+        ApplyTargetResolution::PreferredDiffers {
+            preferred,
+            selected,
+        } => {
+            let body = format!(
+                "現在選択中のアダプタと、プロファイルに紐付けられたアダプタが異なります。\r\n\r\nプロファイル: {}\r\n現在の選択: {}\r\n紐付け先: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n紐付け先のアダプタ「{}」へ適用しますか？\r\n※管理者権限の確認（UAC）が表示されます。",
+                prof.name,
+                selected.display_label(),
+                preferred.display_label(),
+                prof.ipv4.summary(),
+                prof.ipv6.summary(),
+                preferred.friendly_name
+            );
+            if !ask_confirm_default_no(hwnd, "紐付けアダプタへの適用確認", &body) {
+                return;
+            }
+            preferred
+        }
+        ApplyTargetResolution::PreferredMissing { preferred_guid } => {
+            let body = format!(
+                "このプロファイルに紐付けられたアダプタ ({preferred_guid}) が現在の一覧に見つかりません。\r\n\r\n誤ったアダプタへの書き換えを防ぐため適用を中止しました。\r\nケーブル接続を確認するか、「ネットワーク」メニューの「全アダプタ（仮想含む）を表示」を有効にするか、プロファイルの紐付け設定を変更してください。"
+            );
+            show_message_box(hwnd, "対象アダプタが見つかりません", &body, MB_ICONWARNING);
+            return;
+        }
+    };
+
+    let task = ApplyTask {
+        adapter_guid: target_adapter.adapter_guid.clone(),
+        profile: prof.clone(),
+        auto_rollback,
+        pipe_name: None,
+    };
+    let args = encode_apply_args(&task);
+    launch_worker_async(
+        hwnd,
+        args,
+        format!("プロファイル「{}」の適用を開始しています...", prof.name),
+    );
+}
+
+/// `last_snapshot.ini` に記録された直前の状態へ非同期 UAC 復元する。
+pub fn action_restore_last_snapshot() {
+    let prep = with_state(|s| {
+        if s.is_busy {
+            return None;
+        }
+        let snap = s.last_snapshot.clone()?;
+        Some((s.hwnd_main, snap))
+    })
+    .flatten();
+
+    let Some((hwnd, snap)) = prep else {
+        return;
+    };
+
+    let body = format!(
+        "直前のネットワーク状態へ復元しますか？\r\n\r\n対象アダプタ: {} ({})\r\n※管理者権限の確認（UAC）が表示されます。",
+        snap.adapter_name, snap.adapter_guid
+    );
+    if !ask_confirm_default_no(hwnd, "直前の状態へ戻す確認", &body) {
+        return;
+    }
+
+    let args = encode_restore_args(&snap, None);
+    launch_worker_async(
+        hwnd,
+        args,
+        format!("{} を直前の状態へ復元しています...", snap.adapter_name),
+    );
+}
+
+fn launch_worker_async(hwnd: HWND, args: Vec<String>, start_msg: String) {
+    let (tx, rx) = mpsc::channel::<WorkerUiEvent>();
+    with_state_mut(|s| {
+        s.is_busy = true;
+        s.worker_rx = Some(rx);
+        s.set_status(&start_msg, true);
+        s.sync_controls_and_menu();
+    });
+
+    std::thread::spawn(move || {
+        let tx_prog = tx.clone();
+        let outcome = run_privileged_worker(hwnd, args, move |prog| {
+            let _ = tx_prog.send(WorkerUiEvent::Progress(prog));
+            // SAFETY: メインウィンドウへ非同期進捗通知をポスト。
+            unsafe {
+                PostMessageW(hwnd, WM_APP_APPLY_PROGRESS, 0, 0);
+            }
+        });
+        let _ = tx.send(WorkerUiEvent::Done(outcome));
+        // SAFETY: メインウィンドウへ完了通知をポスト。
+        unsafe {
+            PostMessageW(hwnd, WM_APP_APPLY_DONE, 0, 0);
+        }
+    });
+}
+
+/// ワーカースレッドからの進捗・完了イベントを `APP_STATE` 借用安全に処理する。
+pub fn drain_worker_events() {
+    let mut modals = Vec::new();
+    let mut need_refresh = false;
+
+    loop {
+        let ev =
+            with_state_mut(|s| s.worker_rx.as_ref().and_then(|rx| rx.try_recv().ok())).flatten();
+        let Some(event) = ev else {
+            break;
+        };
+        match event {
+            WorkerUiEvent::Progress(prog) => {
+                with_state_mut(|s| {
+                    let msg = format!(
+                        "[{}/{}] {}",
+                        prog.step_index, prog.total_steps, prog.message
+                    );
+                    s.set_status(&msg, true);
+                });
+            }
+            WorkerUiEvent::Done(outcome) => {
+                let maybe_modal = with_state_mut(|s| {
+                    s.is_busy = false;
+                    s.worker_rx = None;
+                    match outcome {
+                        WorkerLaunchOutcome::CancelledByUac => {
+                            s.set_status("管理者権限の確認がキャンセルされました。", true);
+                            s.sync_controls_and_menu();
+                            None
+                        }
+                        WorkerLaunchOutcome::Completed(report) => {
+                            if let Some(snap_ini) = &report.snapshot_ini
+                                && let Some(snap) = SnapshotStore::parse(snap_ini)
+                            {
+                                let _ = SnapshotStore::save_to_path(&snap, &s.snapshot_path());
+                                s.last_snapshot = Some(snap);
+                            }
+                            if report.success {
+                                play_sound_success();
+                            } else {
+                                play_sound_error();
+                            }
+                            s.set_status(&report.summary, true);
+                            s.sync_controls_and_menu();
+                            need_refresh = true;
+                            Some(PendingModal::Message {
+                                hwnd: s.hwnd_main,
+                                title: if report.success {
+                                    "適用完了".into()
+                                } else {
+                                    "適用結果".into()
+                                },
+                                body: AppState::format_apply_report_body(&report),
+                                flags: if report.success {
+                                    MB_ICONINFORMATION
+                                } else {
+                                    MB_ICONWARNING
+                                },
+                            })
+                        }
+                        WorkerLaunchOutcome::Failed(err_msg) => {
+                            play_sound_error();
+                            s.set_status(&err_msg, true);
+                            s.sync_controls_and_menu();
+                            Some(PendingModal::Message {
+                                hwnd: s.hwnd_main,
+                                title: "適用エラー".into(),
+                                body: err_msg,
+                                flags: MB_ICONERROR,
+                            })
+                        }
+                    }
+                })
+                .flatten();
+                if let Some(m) = maybe_modal {
+                    modals.push(m);
+                }
+            }
+        }
+    }
+
+    if need_refresh {
+        refresh_adapters(false);
+    }
+    for m in modals {
+        show_pending_modal(m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netprofile_lib::model::{Ipv4Profile, Ipv6Profile};
+
+    fn dummy_adapter(guid: &str, name: &str) -> NetworkAdapterInfo {
+        NetworkAdapterInfo {
+            interface_index: 1,
+            ipv6_interface_index: 1,
+            interface_luid: 1,
+            adapter_guid: guid.to_string(),
+            friendly_name: name.to_string(),
+            description: "Mock".to_string(),
+            if_type: 6,
+            oper_up: true,
+            ipv4_dhcp_enabled: true,
+            ipv4_addresses: vec![],
+            ipv4_gateways: vec![],
+            ipv4_dns_servers: vec![],
+            ipv6_addresses: vec![],
+            ipv6_link_local: vec![],
+            ipv6_gateways: vec![],
+            ipv6_dns_servers: vec![],
+            from_offline_store: false,
+        }
+    }
+
+    fn dummy_profile(pref: Option<&str>) -> NetworkProfile {
+        NetworkProfile {
+            id: "p1".into(),
+            name: "テスト".into(),
+            preferred_adapter_guid: pref.map(ToString::to_string),
+            memo: String::new(),
+            ipv4: Ipv4Profile::default(),
+            ipv6: Ipv6Profile::default(),
+        }
+    }
+
+    #[test]
+    fn test_resolve_apply_target_cases() {
+        let a1 = dummy_adapter("{11111111-1111-1111-1111-111111111111}", "LAN1");
+        let a2 = dummy_adapter("{22222222-2222-2222-2222-222222222222}", "WiFi");
+        let list = vec![a1.clone(), a2.clone()];
+
+        assert_eq!(
+            resolve_apply_target(&dummy_profile(None), &a1, &list),
+            ApplyTargetResolution::Matched(a1.clone())
+        );
+        assert_eq!(
+            resolve_apply_target(
+                &dummy_profile(Some("{11111111-1111-1111-1111-111111111111}")),
+                &a1,
+                &list
+            ),
+            ApplyTargetResolution::Matched(a1.clone())
+        );
+        assert_eq!(
+            resolve_apply_target(
+                &dummy_profile(Some("{22222222-2222-2222-2222-222222222222}")),
+                &a1,
+                &list
+            ),
+            ApplyTargetResolution::PreferredDiffers {
+                preferred: a2,
+                selected: Box::new(a1.clone()),
+            }
+        );
+        assert_eq!(
+            resolve_apply_target(
+                &dummy_profile(Some("{33333333-3333-3333-3333-333333333333}")),
+                &a1,
+                &list
+            ),
+            ApplyTargetResolution::PreferredMissing {
+                preferred_guid: "{33333333-3333-3333-3333-333333333333}".into(),
+            }
+        );
+    }
+}

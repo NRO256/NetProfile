@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod ffi;
 pub mod helpers;
 pub mod layout;
+pub mod shortcuts;
 pub mod state;
 pub mod theme;
 pub mod wndproc;
@@ -22,22 +23,21 @@ use ffi::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, COINIT_APARTMENTTHREADED,
     COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CoInitializeEx, CoUninitialize, CreateWindowExW,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DispatchMessageW, EM_SETLIMITTEXT, ES_AUTOVSCROLL,
-    ES_LEFT, ES_MULTILINE, ES_READONLY, GetFocus, GetKeyState, GetMessageW, GetModuleHandleW,
-    GetMonitorInfoW, HWND, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, IDC_ARROW, IDI_APPLICATION,
-    INITCOMMONCONTROLSEX, InitCommonControlsEx, IsDialogMessageW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    LVCF_FMT, LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW,
-    LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES,
-    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LoadCursorW, LoadIconW, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MSG, MonitorFromWindow, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT,
-    SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW, SetDefaultDllDirectories, SetFocus,
-    SetProcessDpiAwarenessContext, ShowWindow, TranslateMessage, UpdateWindow, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SETFONT,
-    WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    ES_LEFT, ES_MULTILINE, ES_READONLY, GetMessageW, GetModuleHandleW, GetMonitorInfoW, HWND,
+    ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, IDC_ARROW, IDI_APPLICATION, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, IsDialogMessageW, LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT, LVCF_SUBITEM,
+    LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_REPORT, LVS_SHOWSELALWAYS,
+    LVS_SINGLESEL, LoadCursorW, LoadIconW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG,
+    MonitorFromWindow, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+    SendMessageW, SetDefaultDllDirectories, SetFocus, SetProcessDpiAwarenessContext, ShowWindow,
+    TranslateMessage, UpdateWindow, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use helpers::{get_window_dpi, scale_dpi, set_sound_enabled, to_wide};
 use layout::relayout;
-use state::{AppInitParams, AppState, set_app_state, with_state};
+use shortcuts::handle_pre_translate_key;
+use state::{AppInitParams, AppState, format_window_title, set_app_state, with_state};
 use theme::{apply_explorer_theme, create_ui_font};
 use wndproc::main_wnd_proc;
 
@@ -111,11 +111,7 @@ pub fn run_app() -> Result<(), String> {
 
     let init_w = config.window_width;
     let init_h = config.window_height;
-    let title_w = to_wide(if helpers::is_elevated_admin() {
-        "NetProfile [管理者]"
-    } else {
-        "NetProfile"
-    });
+    let title_w = to_wide(format_window_title(helpers::is_elevated_admin()));
 
     // SAFETY: メインウィンドウ生成。
     let hwnd_main = unsafe {
@@ -366,83 +362,4 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         IDC_BTN_RESTORE,
     );
     state.hwnd_status = make("msctls_statusbar32", "", SBARS_SIZEGRIP, 0, IDC_STATUSBAR);
-}
-
-/// 先行キーボードショートカット処理。
-/// 仕様書 §7.1 準拠: `Enter` 適用および `Alt+Up`/`Alt+Down`・`Delete` は
-/// メイン `SysListView32` フォーカス時のみ発火させ、ボタンやコンボ操作を阻害しない。
-fn handle_pre_translate_key(msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
-        return false;
-    }
-
-    let (is_busy, list_hwnd) =
-        with_state(|s| (s.is_busy, s.hwnd_list_profiles)).unwrap_or((true, 0));
-    if is_busy {
-        return false;
-    }
-
-    // SAFETY: 修飾キーと現在フォーカス取得。
-    let (ctrl, shift, alt, focus) = unsafe {
-        (
-            GetKeyState(VK_CONTROL) < 0,
-            GetKeyState(VK_SHIFT) < 0,
-            GetKeyState(VK_MENU) < 0,
-            GetFocus(),
-        )
-    };
-    let on_list = focus == list_hwnd && list_hwnd != 0;
-
-    // AltGr (Ctrl+Alt) 誤爆防止
-    if ctrl && alt {
-        return false;
-    }
-
-    match msg.wparam {
-        VK_F5 if !ctrl && !alt && !shift => {
-            actions::refresh_adapters(true);
-            true
-        }
-        VK_F2 if !ctrl && !alt && !shift => {
-            actions::action_edit_profile();
-            true
-        }
-        VK_RETURN if on_list && !ctrl && !alt && !shift => {
-            actions::action_apply_selected_profile();
-            true
-        }
-        VK_DELETE if on_list && !ctrl && !alt && !shift => {
-            actions::action_delete_profile();
-            true
-        }
-        VK_UP if on_list && alt && !ctrl && !shift => {
-            actions::action_move_profile(true);
-            true
-        }
-        VK_DOWN if on_list && alt && !ctrl && !shift => {
-            actions::action_move_profile(false);
-            true
-        }
-        0x4E if ctrl && !alt && !shift => {
-            // Ctrl+N
-            actions::action_new_profile(false);
-            true
-        }
-        0x4E if ctrl && shift && !alt => {
-            // Ctrl+Shift+N
-            actions::action_new_profile(true);
-            true
-        }
-        0x44 if ctrl && !alt && !shift => {
-            // Ctrl+D
-            actions::action_duplicate_profile();
-            true
-        }
-        0x5A if ctrl && !alt && !shift => {
-            // Ctrl+Z
-            actions::action_restore_last_snapshot();
-            true
-        }
-        _ => false,
-    }
 }

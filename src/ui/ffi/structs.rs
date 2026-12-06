@@ -93,20 +93,6 @@ pub struct NMHDR {
 }
 
 #[repr(C)]
-#[derive(Default)]
-#[allow(dead_code)] // Win32 ABI レイアウト維持用（Phase 6 で使用側とともに整理）
-pub struct NMLISTVIEW {
-    pub hdr: NMHDR,
-    pub i_item: i32,
-    pub i_sub_item: i32,
-    pub u_new_state: UINT,
-    pub u_old_state: UINT,
-    pub u_changed: UINT,
-    pub pt_action: POINT,
-    pub l_param: LPARAM,
-}
-
-#[repr(C)]
 pub struct LVCOLUMNW {
     pub mask: UINT,
     pub fmt: i32,

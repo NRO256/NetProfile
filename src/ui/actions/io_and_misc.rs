@@ -1,0 +1,268 @@
+//! INI インポート／エクスポート・クリップボードコピー・設定トグル・ヘルプ表示。
+
+use netprofile_lib::config::has_reparse_point_in_ancestors;
+use netprofile_lib::validation::validate_local_file_path;
+
+use super::super::dialogs::{show_about_dialog, show_readonly_text_dialog};
+use super::super::ffi::{MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING};
+use super::super::helpers::{
+    browse_open_ini_file, browse_save_ini_file, copy_text_to_clipboard, open_with_shell,
+    set_sound_enabled, show_message_box,
+};
+use super::super::state::{PendingModal, show_pending_modal, with_state, with_state_mut};
+use super::adapter::{rebuild_profile_list, refresh_adapters};
+
+const MAX_IMPORT_INI_BYTES: u64 = 1024 * 1024;
+
+pub fn action_import_profiles() {
+    let hwnd = match with_state(|s| if s.is_busy { None } else { Some(s.hwnd_main) }).flatten() {
+        Some(h) => h,
+        None => return,
+    };
+    let Some(path) = browse_open_ini_file(hwnd, "プロファイル INI のインポート") else {
+        return;
+    };
+    if let Err(e) = validate_local_file_path(&path) {
+        show_message_box(hwnd, "パスエラー", &e.message, MB_ICONWARNING);
+        return;
+    }
+    if has_reparse_point_in_ancestors(&path) {
+        show_message_box(
+            hwnd,
+            "パスエラー",
+            "シンボリックリンクまたはリパースポイントを含むパスは読み込めません。",
+            MB_ICONWARNING,
+        );
+        return;
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.len() > MAX_IMPORT_INI_BYTES => {
+            show_message_box(
+                hwnd,
+                "読込エラー",
+                "インポート対象ファイルが上限サイズ (1 MiB) を超えているため中止しました。",
+                MB_ICONWARNING,
+            );
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            show_message_box(
+                hwnd,
+                "読込エラー",
+                &format!("ファイル情報の取得に失敗しました: {e}"),
+                MB_ICONERROR,
+            );
+            return;
+        }
+    }
+    let content = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            show_message_box(
+                hwnd,
+                "読込エラー",
+                &format!("ファイル読み込みに失敗しました: {e}"),
+                MB_ICONERROR,
+            );
+            return;
+        }
+    };
+
+    let modal = with_state_mut(|s| {
+        let (added, errs) = s.store.import_from_str(&content);
+        let save_res = s.store.save_to_path(&s.profiles_path());
+        rebuild_profile_list(s, s.store.profiles.len().checked_sub(1));
+        s.sync_controls_and_menu();
+        let mut msg = format!("{added} 件のプロファイルをインポートしました。");
+        if !errs.is_empty() {
+            msg.push_str(&format!(
+                "\r\nスキップ ({} 件):\r\n{}",
+                errs.len(),
+                errs.join("\r\n")
+            ));
+        }
+        if let Err(e) = save_res {
+            msg.push_str(&format!("\r\n保存エラー: {e}"));
+        }
+        s.set_status(&format!("{added} 件をインポートしました。"), true);
+        Some(PendingModal::Message {
+            hwnd: s.hwnd_main,
+            title: "インポート結果".into(),
+            body: msg,
+            flags: MB_ICONINFORMATION,
+        })
+    })
+    .flatten();
+
+    if let Some(m) = modal {
+        show_pending_modal(m);
+    }
+}
+
+pub fn action_export_profiles() {
+    let prep = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.store.serialize(), s.store.profiles.len()))
+        }
+    })
+    .flatten();
+    let Some((hwnd, data, count)) = prep else {
+        return;
+    };
+    let Some(path) = browse_save_ini_file(
+        hwnd,
+        "プロファイル INI のエクスポート",
+        "netprofile_export.ini",
+    ) else {
+        return;
+    };
+    if let Err(e) = validate_local_file_path(&path) {
+        show_message_box(hwnd, "パスエラー", &e.message, MB_ICONWARNING);
+        return;
+    }
+    match netprofile_lib::config::atomic_write_file(&path, data.as_bytes()) {
+        Ok(()) => {
+            with_state_mut(|s| {
+                s.set_status(
+                    &format!("{count} 件のプロファイルをエクスポートしました。"),
+                    true,
+                );
+            });
+            show_message_box(
+                hwnd,
+                "エクスポート完了",
+                &format!(
+                    "{count} 件のプロファイルを保存しました:\r\n{}",
+                    path.display()
+                ),
+                MB_ICONINFORMATION,
+            );
+        }
+        Err(e) => {
+            show_message_box(hwnd, "保存エラー", &e, MB_ICONERROR);
+        }
+    }
+}
+
+pub fn action_copy_current_adapter() {
+    let info = with_state(|s| {
+        if s.is_busy {
+            return None;
+        }
+        s.selected_adapter()
+            .map(|a| (s.hwnd_main, a.format_detail_text()))
+    })
+    .flatten();
+    if let Some((hwnd, text)) = info
+        && copy_text_to_clipboard(hwnd, &text)
+    {
+        with_state_mut(|s| {
+            s.set_status(
+                "現在のネットワーク設定をクリップボードへコピーしました。",
+                true,
+            );
+        });
+    }
+}
+
+pub fn action_toggle_show_all_adapters() {
+    let toggled = with_state_mut(|s| {
+        if s.is_busy {
+            return false;
+        }
+        s.config.show_all_adapters = !s.config.show_all_adapters;
+        s.save_config_silently();
+        true
+    })
+    .unwrap_or(false);
+    if toggled {
+        refresh_adapters(true);
+    }
+}
+
+pub fn action_toggle_sound() {
+    with_state_mut(|s| {
+        s.config.sound_enabled = !s.config.sound_enabled;
+        set_sound_enabled(s.config.sound_enabled);
+        s.save_config_silently();
+        let st = if s.config.sound_enabled {
+            "有効"
+        } else {
+            "無効"
+        };
+        s.set_status(&format!("音声通知を{st}にしました。"), true);
+        s.sync_controls_and_menu();
+    });
+}
+
+pub fn action_toggle_confirm() {
+    with_state_mut(|s| {
+        s.config.confirm_before_apply = !s.config.confirm_before_apply;
+        s.save_config_silently();
+        let st = if s.config.confirm_before_apply {
+            "有効"
+        } else {
+            "無効"
+        };
+        s.set_status(&format!("適用前確認ダイアログを{st}にしました。"), true);
+        s.sync_controls_and_menu();
+    });
+}
+
+pub fn action_open_data_dir() {
+    let info = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.data_dir.clone()))
+        }
+    })
+    .flatten();
+    if let Some((hwnd, dir)) = info {
+        open_with_shell(hwnd, &dir.to_string_lossy());
+    }
+}
+
+pub fn action_show_shortcuts() {
+    let info = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.hfont))
+        }
+    })
+    .flatten();
+    if let Some((hwnd, font)) = info {
+        let text = "\
+[メイン画面のキーボードショートカット]\r\n\
+- Enter (プロファイル一覧フォーカス時): 選択中のプロファイルを適用\r\n\
+- Ctrl+N: プロファイルの新規作成\r\n\
+- Ctrl+Shift+N: 現在のアダプタ設定からプロファイルを作成\r\n\
+- F2: 選択中のプロファイルを編集\r\n\
+- Ctrl+D: 選択中のプロファイルを複製\r\n\
+- Alt+Up / Alt+Down (一覧フォーカス時): プロファイルを上へ／下へ移動\r\n\
+- Delete (一覧フォーカス時): 選択中のプロファイルを削除\r\n\
+- Ctrl+Z: 直前のネットワーク状態へ戻す\r\n\
+- F5: アダプタ一覧と現在の設定を更新\r\n\
+- Shift+F10 / Appsキー: プロファイル一覧のコンテキストメニュー\r\n\
+- Alt+F4: 終了\r\n";
+        show_readonly_text_dialog(hwnd, font, "キーボードショートカット一覧", text);
+    }
+}
+
+pub fn action_show_about() {
+    let info = with_state(|s| {
+        if s.is_busy {
+            None
+        } else {
+            Some((s.hwnd_main, s.hfont))
+        }
+    })
+    .flatten();
+    if let Some((hwnd, font)) = info {
+        show_about_dialog(hwnd, font);
+    }
+}

@@ -1,4 +1,4 @@
-//! メインウィンドウプロシージャ（`catch_unwind` ABI 境界保護・レイアウト・イベント処理）。
+//! メインウィンドウプロシージャ（`catch_unwind` ABI 境界保護・イベント処理）。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -16,7 +16,7 @@ use super::ffi::{
     BN_CLICKED, CBN_SELCHANGE, COLOR_BTNFACE, COLOR_WINDOWTEXT, DefWindowProcW, DeleteObject,
     DestroyMenu, DestroyWindow, GetCursorPos, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
     GetWindowRect, HWND, IsZoomed, LPARAM, LRESULT, LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, NM_DBLCLK, NMHDR, NMLISTVIEW, POINT,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, NM_DBLCLK, NMHDR, POINT,
     PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetBkMode,
     SetTextColor, SetWindowPos, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
     WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
@@ -56,28 +56,7 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
             }
         }
         WM_GETMINMAXINFO => {
-            if lparam != 0 {
-                let dpi = with_state(|s| s.dpi).unwrap_or(96);
-                let mut min_w = scale_dpi(780, dpi);
-                let mut min_h = scale_dpi(540, dpi);
-                // SAFETY: ワークエリア寸法に収まるようクランプ。
-                unsafe {
-                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    let mut mi = MONITORINFO {
-                        cb_size: std::mem::size_of::<MONITORINFO>() as u32,
-                        ..Default::default()
-                    };
-                    if hmon != 0 && GetMonitorInfoW(hmon, &raw mut mi) != 0 {
-                        let work_w = mi.rc_work.right - mi.rc_work.left;
-                        let work_h = mi.rc_work.bottom - mi.rc_work.top;
-                        min_w = min_w.min(work_w);
-                        min_h = min_h.min(work_h);
-                    }
-                    let mmi = &mut *(lparam as *mut MINMAXINFO);
-                    mmi.pt_min_track_size.x = min_w;
-                    mmi.pt_min_track_size.y = min_h;
-                }
-            }
+            on_get_min_max_info(hwnd, lparam);
             return 0;
         }
         WM_SIZE => {
@@ -87,117 +66,20 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
             return 0;
         }
         WM_DPICHANGED => {
-            let new_dpi = (wparam & 0xFFFF) as u32;
-            with_state_mut(|s| s.on_dpi_changed(new_dpi));
-            if lparam != 0 {
-                // SAFETY: Windows が提案する DPI 追従矩形を適用する。
-                unsafe {
-                    let rc = &*(lparam as *const RECT);
-                    SetWindowPos(
-                        hwnd,
-                        0,
-                        rc.left,
-                        rc.top,
-                        rc.right - rc.left,
-                        rc.bottom - rc.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
-            }
-            with_state(relayout);
+            on_dpi_changed(hwnd, wparam, lparam);
             return 0;
         }
         WM_COMMAND => {
-            let id = wparam & 0xFFFF;
-            let notify_code = ((wparam >> 16) & 0xFFFF) as u16;
-            if lparam != 0 {
-                if id == IDC_COMBO_ADAPTER && notify_code == CBN_SELCHANGE {
-                    actions::on_adapter_combo_changed();
-                    return 0;
-                }
-                if notify_code == BN_CLICKED {
-                    dispatch_command(hwnd, id);
-                    return 0;
-                }
-            } else {
-                dispatch_command(hwnd, id);
+            if on_command(hwnd, wparam, lparam) {
                 return 0;
             }
         }
         WM_NOTIFY => {
-            if lparam != 0 {
-                // SAFETY: WM_NOTIFY の lparam は NMHDR ポインタ。
-                let hdr = unsafe { &*(lparam as *const NMHDR) };
-                if hdr.id_from == IDC_LIST_PROFILES {
-                    match hdr.code {
-                        LVN_ITEMCHANGED => {
-                            let _ = unsafe { &*(lparam as *const NMLISTVIEW) };
-                            with_state(|s| s.sync_controls_and_menu());
-                        }
-                        NM_DBLCLK => {
-                            actions::action_edit_profile();
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            on_notify(lparam);
             return 0;
         }
         WM_CONTEXTMENU => {
-            let target_hwnd = wparam as isize;
-            let info = with_state(|s| {
-                if target_hwnd != s.hwnd_list_profiles || s.is_busy {
-                    return None;
-                }
-                let sel = s.selected_profile_index();
-                Some((
-                    s.hwnd_main,
-                    s.hwnd_list_profiles,
-                    sel.is_some(),
-                    sel.is_some_and(|i| i > 0),
-                    sel.is_some_and(|i| i + 1 < s.store.profiles.len()),
-                ))
-            })
-            .flatten();
-
-            if let Some((main_hwnd, list_hwnd, has_sel, can_up, can_down)) = info {
-                let (mut x, mut y) = (
-                    (lparam & 0xFFFF) as i16 as i32,
-                    ((lparam >> 16) & 0xFFFF) as i16 as i32,
-                );
-                // キーボード起動（-1, -1）時はリストビュー中央付近に表示
-                if x == -1 && y == -1 {
-                    let mut rc = RECT::default();
-                    // SAFETY: リストビュー矩形取得。
-                    unsafe {
-                        GetWindowRect(list_hwnd, &raw mut rc);
-                    }
-                    x = (rc.left + rc.right) / 2;
-                    y = (rc.top + rc.bottom) / 2;
-                } else {
-                    let mut pt = POINT::default();
-                    // SAFETY: カーソル座標確認。
-                    unsafe {
-                        if GetCursorPos(&raw mut pt) != 0 {
-                            x = pt.x;
-                            y = pt.y;
-                        }
-                    }
-                }
-                let popup = build_context_menu(has_sel, can_up, can_down);
-                // SAFETY: ポップアップメニューを表示し直後に確実に破棄する。
-                unsafe {
-                    TrackPopupMenu(
-                        popup,
-                        TPM_LEFTALIGN | TPM_RIGHTBUTTON,
-                        x,
-                        y,
-                        0,
-                        main_hwnd,
-                        std::ptr::null(),
-                    );
-                    DestroyMenu(popup);
-                }
+            if on_context_menu(wparam, lparam) {
                 return 0;
             }
         }
@@ -206,49 +88,11 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
             return 0;
         }
         WM_CLOSE => {
-            let is_busy = with_state(|s| s.is_busy).unwrap_or(false);
-            if is_busy {
-                show_message_box(
-                    hwnd,
-                    "処理中",
-                    "ネットワーク設定の適用または復元を実行中です。完了してから終了してください。",
-                    MB_ICONWARNING,
-                );
-                return 0;
-            }
-            with_state_mut(|s| {
-                // SAFETY: ウィンドウ位置・最大化状態を保存。
-                unsafe {
-                    s.config.window_maximized = IsZoomed(hwnd) != 0;
-                    if !s.config.window_maximized {
-                        let mut rc = RECT::default();
-                        if GetWindowRect(hwnd, &raw mut rc) != 0 {
-                            s.config.window_width = rc.right - rc.left;
-                            s.config.window_height = rc.bottom - rc.top;
-                        }
-                    }
-                }
-                s.save_config_silently();
-            });
-            // SAFETY: ウィンドウ破棄。
-            unsafe {
-                DestroyWindow(hwnd);
-            }
+            on_close(hwnd);
             return 0;
         }
         WM_DESTROY => {
-            if let Some(state) = take_app_state()
-                && state.hfont != 0
-            {
-                // SAFETY: 保持していた GDI フォントを破棄する。
-                unsafe {
-                    DeleteObject(state.hfont);
-                }
-            }
-            // SAFETY: メッセージループ終了。
-            unsafe {
-                PostQuitMessage(0);
-            }
+            on_destroy();
             return 0;
         }
         _ => {}
@@ -256,6 +100,198 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
 
     // SAFETY: 未処理メッセージは OS 既定へ委譲。
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn on_get_min_max_info(hwnd: HWND, lparam: LPARAM) {
+    if lparam == 0 {
+        return;
+    }
+    let dpi = with_state(|s| s.dpi).unwrap_or(96);
+    let mut min_w = scale_dpi(780, dpi);
+    let mut min_h = scale_dpi(540, dpi);
+    // SAFETY: ワークエリア寸法に収まるようクランプ。
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if hmon != 0 && GetMonitorInfoW(hmon, &raw mut mi) != 0 {
+            let work_w = mi.rc_work.right - mi.rc_work.left;
+            let work_h = mi.rc_work.bottom - mi.rc_work.top;
+            min_w = min_w.min(work_w);
+            min_h = min_h.min(work_h);
+        }
+        let mmi = &mut *(lparam as *mut MINMAXINFO);
+        mmi.pt_min_track_size.x = min_w;
+        mmi.pt_min_track_size.y = min_h;
+    }
+}
+
+fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let new_dpi = (wparam & 0xFFFF) as u32;
+    with_state_mut(|s| s.on_dpi_changed(new_dpi));
+    if lparam != 0 {
+        // SAFETY: Windows が提案する DPI 追従矩形を適用する。
+        unsafe {
+            let rc = &*(lparam as *const RECT);
+            SetWindowPos(
+                hwnd,
+                0,
+                rc.left,
+                rc.top,
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    with_state(relayout);
+}
+
+fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
+    let id = wparam & 0xFFFF;
+    let notify_code = ((wparam >> 16) & 0xFFFF) as u16;
+    if lparam != 0 {
+        if id == IDC_COMBO_ADAPTER && notify_code == CBN_SELCHANGE {
+            actions::on_adapter_combo_changed();
+            return true;
+        }
+        if notify_code == BN_CLICKED {
+            dispatch_command(hwnd, id);
+            return true;
+        }
+        false
+    } else {
+        dispatch_command(hwnd, id);
+        true
+    }
+}
+
+fn on_notify(lparam: LPARAM) {
+    if lparam == 0 {
+        return;
+    }
+    // SAFETY: WM_NOTIFY の lparam は NMHDR ポインタ。
+    let hdr = unsafe { &*(lparam as *const NMHDR) };
+    if hdr.id_from == IDC_LIST_PROFILES {
+        match hdr.code {
+            LVN_ITEMCHANGED => {
+                with_state(|s| s.sync_controls_and_menu());
+            }
+            NM_DBLCLK => {
+                actions::action_edit_profile();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
+    let target_hwnd = wparam as isize;
+    let info = with_state(|s| {
+        if target_hwnd != s.hwnd_list_profiles || s.is_busy {
+            return None;
+        }
+        let sel = s.selected_profile_index();
+        Some((
+            s.hwnd_main,
+            s.hwnd_list_profiles,
+            sel.is_some(),
+            sel.is_some_and(|i| i > 0),
+            sel.is_some_and(|i| i + 1 < s.store.profiles.len()),
+        ))
+    })
+    .flatten();
+
+    let Some((main_hwnd, list_hwnd, has_sel, can_up, can_down)) = info else {
+        return false;
+    };
+
+    let (mut x, mut y) = (
+        (lparam & 0xFFFF) as i16 as i32,
+        ((lparam >> 16) & 0xFFFF) as i16 as i32,
+    );
+    // キーボード起動（-1, -1）時はリストビュー中央付近に表示
+    if x == -1 && y == -1 {
+        let mut rc = RECT::default();
+        // SAFETY: リストビュー矩形取得。
+        unsafe {
+            GetWindowRect(list_hwnd, &raw mut rc);
+        }
+        x = (rc.left + rc.right) / 2;
+        y = (rc.top + rc.bottom) / 2;
+    } else {
+        let mut pt = POINT::default();
+        // SAFETY: カーソル座標確認。
+        unsafe {
+            if GetCursorPos(&raw mut pt) != 0 {
+                x = pt.x;
+                y = pt.y;
+            }
+        }
+    }
+    let popup = build_context_menu(has_sel, can_up, can_down);
+    // SAFETY: ポップアップメニューを表示し直後に確実に破棄する。
+    unsafe {
+        TrackPopupMenu(
+            popup,
+            TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+            x,
+            y,
+            0,
+            main_hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(popup);
+    }
+    true
+}
+
+fn on_close(hwnd: HWND) {
+    let is_busy = with_state(|s| s.is_busy).unwrap_or(false);
+    if is_busy {
+        show_message_box(
+            hwnd,
+            "処理中",
+            "ネットワーク設定の適用または復元を実行中です。完了してから終了してください。",
+            MB_ICONWARNING,
+        );
+        return;
+    }
+    with_state_mut(|s| {
+        // SAFETY: ウィンドウ位置・最大化状態を保存。
+        unsafe {
+            s.config.window_maximized = IsZoomed(hwnd) != 0;
+            if !s.config.window_maximized {
+                let mut rc = RECT::default();
+                if GetWindowRect(hwnd, &raw mut rc) != 0 {
+                    s.config.window_width = rc.right - rc.left;
+                    s.config.window_height = rc.bottom - rc.top;
+                }
+            }
+        }
+        s.save_config_silently();
+    });
+    // SAFETY: ウィンドウ破棄。
+    unsafe {
+        DestroyWindow(hwnd);
+    }
+}
+
+fn on_destroy() {
+    if let Some(state) = take_app_state()
+        && state.hfont != 0
+    {
+        // SAFETY: 保持していた GDI フォントを破棄する。
+        unsafe {
+            DeleteObject(state.hfont);
+        }
+    }
+    // SAFETY: メッセージループ終了。
+    unsafe {
+        PostQuitMessage(0);
+    }
 }
 
 fn dispatch_command(hwnd: HWND, id: usize) {

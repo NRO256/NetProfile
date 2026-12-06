@@ -45,6 +45,14 @@ pub fn show_pending_modal(modal: PendingModal) {
     }
 }
 
+pub fn format_window_title(is_admin: bool) -> &'static str {
+    if is_admin {
+        "NetProfile [管理者]"
+    } else {
+        "NetProfile"
+    }
+}
+
 pub struct AppInitParams {
     pub hwnd_main: HWND,
     pub hmenu: HMENU,
@@ -258,11 +266,7 @@ impl AppState {
     }
 
     pub fn format_window_title(&self) -> String {
-        if self.is_admin {
-            "NetProfile [管理者]".to_string()
-        } else {
-            "NetProfile".to_string()
-        }
+        format_window_title(self.is_admin).to_string()
     }
 
     pub fn new_initial(params: AppInitParams) -> Self {
