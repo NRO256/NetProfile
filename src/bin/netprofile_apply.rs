@@ -4,7 +4,7 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-use netprofile_lib::model::ApplyReport;
+use netprofile_lib::model::{ApplyReport, ApplyStepProgress};
 use netprofile_lib::net::WindowsNetworkBackend;
 use netprofile_lib::net::applier::{apply_profile, restore_snapshot};
 use netprofile_lib::net::ipc::{
@@ -17,6 +17,24 @@ const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+}
+
+fn execute_and_report<F>(pipe_name: Option<&str>, run: F) -> i32
+where
+    F: FnOnce(&mut dyn FnMut(ApplyStepProgress)) -> ApplyReport,
+{
+    let client = pipe_name.and_then(|name| NamedPipeClient::connect(name).ok());
+    let mut send_progress = |prog: ApplyStepProgress| {
+        if let Some(c) = &client {
+            let _ = c.send_progress(&prog);
+        }
+    };
+    let report = run(&mut send_progress);
+    let exit_code = if report.success { 0 } else { 1 };
+    if let Some(c) = &client {
+        let _ = c.send_report(&report);
+    }
+    exit_code
 }
 
 fn main() {
@@ -47,46 +65,22 @@ fn main() {
     };
 
     let backend = WindowsNetworkBackend;
-    match cmd {
-        WorkerCommand::Apply(task) => {
-            let client = task
-                .pipe_name
-                .as_deref()
-                .and_then(|name| NamedPipeClient::connect(name).ok());
-            let report = apply_profile(
+    let exit_code = match cmd {
+        WorkerCommand::Apply(task) => execute_and_report(task.pipe_name.as_deref(), |on_prog| {
+            apply_profile(
                 &backend,
                 &task.adapter_guid,
                 &task.profile,
                 task.auto_rollback,
-                |prog| {
-                    if let Some(c) = &client {
-                        let _ = c.send_progress(&prog);
-                    }
-                },
-            );
-            let exit_code = if report.success { 0 } else { 1 };
-            if let Some(c) = &client {
-                let _ = c.send_report(&report);
-            }
-            std::process::exit(exit_code);
-        }
+                on_prog,
+            )
+        }),
         WorkerCommand::Restore {
             snapshot,
             pipe_name,
-        } => {
-            let client = pipe_name
-                .as_deref()
-                .and_then(|name| NamedPipeClient::connect(name).ok());
-            let report = restore_snapshot(&backend, &snapshot, |prog| {
-                if let Some(c) = &client {
-                    let _ = c.send_progress(&prog);
-                }
-            });
-            let exit_code = if report.success { 0 } else { 1 };
-            if let Some(c) = &client {
-                let _ = c.send_report(&report);
-            }
-            std::process::exit(exit_code);
-        }
-    }
+        } => execute_and_report(pipe_name.as_deref(), |on_prog| {
+            restore_snapshot(&backend, &snapshot, on_prog)
+        }),
+    };
+    std::process::exit(exit_code);
 }
