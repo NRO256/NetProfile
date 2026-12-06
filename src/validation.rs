@@ -271,19 +271,14 @@ pub fn validate_ipv4_profile(v4: &Ipv4Profile) -> Result<(), ValidationError> {
     }
 
     if v4.dns_mode == DnsMode::Manual {
-        let primary = v4.primary_dns.ok_or_else(|| {
-            ValidationError::new("v4_dns1", "IPv4 DNS 手動指定では優先 DNS が必須です。")
-        })?;
-        validate_ipv4_peer(primary, "v4_dns1", "IPv4 優先 DNS")?;
-        if let Some(secondary) = v4.secondary_dns {
-            validate_ipv4_peer(secondary, "v4_dns2", "IPv4 代替 DNS")?;
-            if secondary == primary {
-                return Err(ValidationError::new(
-                    "v4_dns2",
-                    "IPv4 代替 DNS に優先 DNS と同じアドレスは指定できません。",
-                ));
-            }
-        }
+        const SPEC: ManualDnsSpec = ManualDnsSpec {
+            primary_field: "v4_dns1",
+            secondary_field: "v4_dns2",
+            primary_label: "IPv4 優先 DNS",
+            secondary_label: "IPv4 代替 DNS",
+            missing_primary_msg: "IPv4 DNS 手動指定では優先 DNS が必須です。",
+        };
+        validate_manual_dns(v4.primary_dns, v4.secondary_dns, &SPEC, validate_ipv4_peer)?;
     }
 
     Ok(())
@@ -308,21 +303,57 @@ pub fn validate_ipv6_profile(v6: &Ipv6Profile) -> Result<(), ValidationError> {
     }
 
     if v6.dns_mode == DnsMode::Manual {
-        let primary = v6.primary_dns.ok_or_else(|| {
-            ValidationError::new("v6_dns1", "IPv6 DNS 手動指定では優先 DNSv6 が必須です。")
-        })?;
-        validate_ipv6_gateway_or_dns(primary, "v6_dns1", "IPv6 優先 DNS")?;
-        if let Some(secondary) = v6.secondary_dns {
-            validate_ipv6_gateway_or_dns(secondary, "v6_dns2", "IPv6 代替 DNS")?;
-            if secondary == primary {
-                return Err(ValidationError::new(
-                    "v6_dns2",
-                    "IPv6 代替 DNS に優先 DNS と同じアドレスは指定できません。",
-                ));
-            }
-        }
+        const SPEC: ManualDnsSpec = ManualDnsSpec {
+            primary_field: "v6_dns1",
+            secondary_field: "v6_dns2",
+            primary_label: "IPv6 優先 DNS",
+            secondary_label: "IPv6 代替 DNS",
+            missing_primary_msg: "IPv6 DNS 手動指定では優先 DNSv6 が必須です。",
+        };
+        validate_manual_dns(
+            v6.primary_dns,
+            v6.secondary_dns,
+            &SPEC,
+            validate_ipv6_gateway_or_dns,
+        )?;
     }
 
+    Ok(())
+}
+
+struct ManualDnsSpec {
+    primary_field: &'static str,
+    secondary_field: &'static str,
+    primary_label: &'static str,
+    secondary_label: &'static str,
+    missing_primary_msg: &'static str,
+}
+
+fn validate_manual_dns<T, F>(
+    primary: Option<T>,
+    secondary: Option<T>,
+    spec: &ManualDnsSpec,
+    validate_addr: F,
+) -> Result<(), ValidationError>
+where
+    T: Copy + Eq,
+    F: Fn(T, &'static str, &str) -> Result<(), ValidationError>,
+{
+    let primary = primary
+        .ok_or_else(|| ValidationError::new(spec.primary_field, spec.missing_primary_msg))?;
+    validate_addr(primary, spec.primary_field, spec.primary_label)?;
+    if let Some(secondary) = secondary {
+        validate_addr(secondary, spec.secondary_field, spec.secondary_label)?;
+        if secondary == primary {
+            return Err(ValidationError::new(
+                spec.secondary_field,
+                format!(
+                    "{} に優先 DNS と同じアドレスは指定できません。",
+                    spec.secondary_label
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -515,5 +546,44 @@ mod tests {
         assert!(validate_local_file_path(Path::new(r"\\.\C:\a.ini")).is_err());
         assert!(validate_local_file_path(Path::new(r"C:\Temp\CON.ini")).is_err());
         assert!(validate_local_file_path(Path::new(r"C:\Temp\..\a.ini")).is_err());
+    }
+
+    #[test]
+    fn test_manual_dns_validation_errors_match_spec() {
+        let v4_missing = Ipv4Profile {
+            ip_mode: Ipv4Mode::Dhcp,
+            dns_mode: DnsMode::Manual,
+            primary_dns: None,
+            secondary_dns: None,
+            ..Default::default()
+        };
+        let err = validate_ipv4_profile(&v4_missing).unwrap_err();
+        assert_eq!(err.field, "v4_dns1");
+        assert_eq!(err.message, "IPv4 DNS 手動指定では優先 DNS が必須です。");
+
+        let v6_missing = Ipv6Profile {
+            ip_mode: Ipv6Mode::Auto,
+            dns_mode: DnsMode::Manual,
+            primary_dns: None,
+            secondary_dns: None,
+            ..Default::default()
+        };
+        let err = validate_ipv6_profile(&v6_missing).unwrap_err();
+        assert_eq!(err.field, "v6_dns1");
+        assert_eq!(err.message, "IPv6 DNS 手動指定では優先 DNSv6 が必須です。");
+
+        let v6_dup = Ipv6Profile {
+            ip_mode: Ipv6Mode::Auto,
+            dns_mode: DnsMode::Manual,
+            primary_dns: Some("2001:4860:4860::8888".parse().unwrap()),
+            secondary_dns: Some("2001:4860:4860::8888".parse().unwrap()),
+            ..Default::default()
+        };
+        let err = validate_ipv6_profile(&v6_dup).unwrap_err();
+        assert_eq!(err.field, "v6_dns2");
+        assert_eq!(
+            err.message,
+            "IPv6 代替 DNS に優先 DNS と同じアドレスは指定できません。"
+        );
     }
 }

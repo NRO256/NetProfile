@@ -3,10 +3,13 @@
 //! `MoveFileExW` を用いて原子的に保存する。
 
 pub mod app_config;
+mod ini;
 pub mod profile_store;
+pub mod snapshot_store;
 
 pub use app_config::AppConfig;
-pub use profile_store::{ProfileStore, SnapshotStore, profile_from_adapter};
+pub use profile_store::{ProfileStore, profile_from_adapter};
+pub use snapshot_store::SnapshotStore;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

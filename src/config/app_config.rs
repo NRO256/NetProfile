@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::config::atomic_write_file;
+use crate::config::ini::{iter_key_values, parse_bool};
 use crate::validation::validate_adapter_guid;
 
 /// アプリケーション設定。
@@ -37,20 +38,7 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn parse(content: &str) -> Self {
         let mut cfg = Self::default();
-        for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty()
-                || line.starts_with('#')
-                || line.starts_with(';')
-                || line.starts_with('[')
-            {
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
+        for (key, val) in iter_key_values(content) {
             match key.as_str() {
                 "window_width" => {
                     if let Ok(w) = val.parse::<i32>()
@@ -134,14 +122,6 @@ impl AppConfig {
 
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
         atomic_write_file(path, self.serialize().as_bytes())
-    }
-}
-
-pub(crate) fn parse_bool(s: &str) -> Option<bool> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        _ => None,
     }
 }
 

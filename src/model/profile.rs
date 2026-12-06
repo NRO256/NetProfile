@@ -140,15 +140,7 @@ impl Ipv4Profile {
                 _ => "固定(未設定)".to_string(),
             },
         };
-        let dns_part = match self.dns_mode {
-            DnsMode::Unchanged => String::new(),
-            DnsMode::Auto => " / DNS:自動".to_string(),
-            DnsMode::Manual => match (self.primary_dns, self.secondary_dns) {
-                (Some(d1), Some(d2)) => format!(" / DNS:{d1},{d2}"),
-                (Some(d1), None) => format!(" / DNS:{d1}"),
-                _ => " / DNS:手動".to_string(),
-            },
-        };
+        let dns_part = format_dns_summary(self.dns_mode, self.primary_dns, self.secondary_dns);
         format!("{ip_part}{dns_part}")
     }
 }
@@ -177,16 +169,24 @@ impl Ipv6Profile {
                 _ => "固定(未設定)".to_string(),
             },
         };
-        let dns_part = match self.dns_mode {
-            DnsMode::Unchanged => String::new(),
-            DnsMode::Auto => " / DNS:自動".to_string(),
-            DnsMode::Manual => match (self.primary_dns, self.secondary_dns) {
-                (Some(d1), Some(d2)) => format!(" / DNS:{d1},{d2}"),
-                (Some(d1), None) => format!(" / DNS:{d1}"),
-                _ => " / DNS:手動".to_string(),
-            },
-        };
+        let dns_part = format_dns_summary(self.dns_mode, self.primary_dns, self.secondary_dns);
         format!("{ip_part}{dns_part}")
+    }
+}
+
+fn format_dns_summary<T: std::fmt::Display>(
+    mode: DnsMode,
+    primary: Option<T>,
+    secondary: Option<T>,
+) -> String {
+    match mode {
+        DnsMode::Unchanged => String::new(),
+        DnsMode::Auto => " / DNS:自動".to_string(),
+        DnsMode::Manual => match (primary, secondary) {
+            (Some(d1), Some(d2)) => format!(" / DNS:{d1},{d2}"),
+            (Some(d1), None) => format!(" / DNS:{d1}"),
+            _ => " / DNS:手動".to_string(),
+        },
     }
 }
 
@@ -226,4 +226,53 @@ pub struct ApplyReport {
     pub summary: String,
     pub details: Vec<String>,
     pub snapshot_ini: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_profile_dns_summary_formatting() {
+        let mut v4 = Ipv4Profile {
+            ip_mode: Ipv4Mode::Dhcp,
+            dns_mode: DnsMode::Unchanged,
+            ..Default::default()
+        };
+        assert_eq!(v4.summary(), "DHCP");
+
+        v4.dns_mode = DnsMode::Auto;
+        assert_eq!(v4.summary(), "DHCP / DNS:自動");
+
+        v4.dns_mode = DnsMode::Manual;
+        assert_eq!(v4.summary(), "DHCP / DNS:手動");
+
+        v4.primary_dns = Some(Ipv4Addr::new(1, 1, 1, 1));
+        assert_eq!(v4.summary(), "DHCP / DNS:1.1.1.1");
+
+        v4.secondary_dns = Some(Ipv4Addr::new(8, 8, 8, 8));
+        assert_eq!(v4.summary(), "DHCP / DNS:1.1.1.1,8.8.8.8");
+
+        let mut v6 = Ipv6Profile {
+            ip_mode: Ipv6Mode::Auto,
+            dns_mode: DnsMode::Unchanged,
+            ..Default::default()
+        };
+        assert_eq!(v6.summary(), "自動");
+
+        v6.dns_mode = DnsMode::Auto;
+        assert_eq!(v6.summary(), "自動 / DNS:自動");
+
+        v6.dns_mode = DnsMode::Manual;
+        assert_eq!(v6.summary(), "自動 / DNS:手動");
+
+        v6.primary_dns = Some("2001:4860:4860::8888".parse().unwrap());
+        assert_eq!(v6.summary(), "自動 / DNS:2001:4860:4860::8888");
+
+        v6.secondary_dns = Some("2606:4700:4700::1111".parse().unwrap());
+        assert_eq!(
+            v6.summary(),
+            "自動 / DNS:2001:4860:4860::8888,2606:4700:4700::1111"
+        );
+    }
 }
