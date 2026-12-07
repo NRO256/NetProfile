@@ -13,11 +13,16 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PIPE_READ_CAP_BYTES: usize = 256 * 1024;
 const NETSH_COMMAND_TIMEOUT_SECS: u64 = 20;
 const CP_ACP: u32 = 0;
+#[cfg(windows)]
+const WAIT_OBJECT_0: u32 = 0;
+#[cfg(windows)]
+const WAIT_TIMEOUT: u32 = 0x0000_0102;
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+    fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
     fn MultiByteToWideChar(
         code_page: u32,
         dw_flags: u32,
@@ -119,6 +124,125 @@ fn terminate_and_join(
     }
 }
 
+fn wait_child_with_timeout(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Result<Option<std::process::ExitStatus>, std::io::Error> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+
+        if let Some(st) = child.try_wait()? {
+            return Ok(Some(st));
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return child.try_wait();
+            }
+            let remaining_ms = deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .min((u32::MAX - 1) as u128)
+                .max(1) as u32;
+            let handle = child.as_raw_handle() as isize;
+            // SAFETY: Child が生存している間、AsRawHandle が返すプロセスハンドルは有効。
+            let rc = unsafe { WaitForSingleObject(handle, remaining_ms) };
+            if rc == WAIT_OBJECT_0 {
+                return child.wait().map(Some);
+            }
+            if rc == WAIT_TIMEOUT {
+                if Instant::now() >= deadline {
+                    return child.try_wait();
+                }
+                continue;
+            }
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait()? {
+                Some(st) => return Ok(Some(st)),
+                None => {
+                    if Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
+/// `netsh` のコマンド内容とエラー出力から、一般利用者向けの平易な説明メッセージを組み立てる。
+pub fn format_netsh_error(args: &[String], detail: &str) -> String {
+    let action = summarize_netsh_action(args);
+    let lower = detail.to_ascii_lowercase();
+    let reason = if lower.contains("access is denied")
+        || lower.contains("requires elevation")
+        || detail.contains("アクセスが拒否")
+        || detail.contains("管理者")
+        || detail.contains("昇格")
+    {
+        "管理者権限が不足しているか、セキュリティソフトによって設定変更が遮断されました。管理者権限の確認（UAC）を承認した上で再試行してください。"
+    } else if lower.contains("element not found")
+        || lower.contains("not found")
+        || detail.contains("要素が見つかりません")
+        || detail.contains("見つかりません")
+        || detail.contains("指定されたインターフェイス")
+    {
+        "対象のアダプタまたは設定項目が見つかりません。アダプタが取り外されたか無効化されていないか確認し、一覧を更新（F5）してください。"
+    } else if lower.contains("dhcp is already enabled")
+        || detail.contains("DHCP は既に有効")
+        || detail.contains("dhcp はすでに有効")
+    {
+        "このアダプタでは DHCP（自動取得）がすでに有効になっています。"
+    } else if lower.contains("object already exists")
+        || detail.contains("既に存在します")
+        || detail.contains("すでに存在します")
+    {
+        "同じ IP アドレスまたは DNS 設定がすでに登録されています。"
+    } else if lower.contains("parameter is incorrect")
+        || lower.contains("invalid")
+        || detail.contains("パラメーターが間違っています")
+        || detail.contains("パラメータが間違っています")
+        || detail.contains("無効")
+    {
+        "指定された IP アドレス・サブネットマスク・ゲートウェイ・DNS の値がアダプタの状態と合いません。設定内容を見直してください。"
+    } else {
+        "Windows のネットワーク設定変更コマンドが失敗しました。アダプタの接続状態や他ソフトの干渉を確認してください。"
+    };
+    format!(
+        "{action}に失敗しました。{reason}\n詳細: {detail} (実行内容: {})",
+        args.join(" ")
+    )
+}
+
+fn summarize_netsh_action(args: &[String]) -> &'static str {
+    let joined = args.join(" ").to_ascii_lowercase();
+    if joined.contains("ipv4 set address") {
+        "IPv4 アドレス設定"
+    } else if joined.contains("ipv4 add address") {
+        "IPv4 追加アドレス・ゲートウェイ設定"
+    } else if joined.contains("ipv4") && joined.contains("dnsservers") {
+        "IPv4 DNS 設定"
+    } else if joined.contains("ipv6 set interface") {
+        "IPv6 自動取得設定"
+    } else if joined.contains("ipv6") && joined.contains("address") {
+        "IPv6 アドレス設定"
+    } else if joined.contains("ipv6") && joined.contains("route") {
+        "IPv6 デフォルトルート設定"
+    } else if joined.contains("ipv6") && joined.contains("dnsservers") {
+        "IPv6 DNS 設定"
+    } else {
+        "ネットワーク設定変更"
+    }
+}
+
 /// `netsh.exe` を絶対パス・非表示・並列パイプ読取・20秒タイムアウトで実行する。
 pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
     let netsh = resolve_netsh_path()?;
@@ -140,24 +264,24 @@ pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
         .take()
         .map(|r| std::thread::spawn(move || read_capped(r, PIPE_READ_CAP_BYTES)));
 
-    let deadline = Instant::now() + Duration::from_secs(NETSH_COMMAND_TIMEOUT_SECS);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    terminate_and_join(&mut child, stdout_handle, stderr_handle);
-                    return Err(NetError::new(format!(
-                        "netsh コマンドがタイムアウトしました ({NETSH_COMMAND_TIMEOUT_SECS}秒): {}",
-                        args.join(" ")
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => {
-                terminate_and_join(&mut child, stdout_handle, stderr_handle);
-                return Err(NetError::new(format!("netsh 終了待機に失敗しました: {e}")));
-            }
+    let status = match wait_child_with_timeout(
+        &mut child,
+        Duration::from_secs(NETSH_COMMAND_TIMEOUT_SECS),
+    ) {
+        Ok(Some(st)) => st,
+        Ok(None) => {
+            terminate_and_join(&mut child, stdout_handle, stderr_handle);
+            let action = summarize_netsh_action(args);
+            return Err(NetError::new(format!(
+                "{action}が制限時間 ({NETSH_COMMAND_TIMEOUT_SECS}秒) 内に完了しませんでした。ネットワーク状態を確認してください。(実行内容: {})",
+                args.join(" ")
+            )));
+        }
+        Err(e) => {
+            terminate_and_join(&mut child, stdout_handle, stderr_handle);
+            return Err(NetError::new(format!(
+                "ネットワーク設定コマンドの終了待機に失敗しました: {e}"
+            )));
         }
     };
 
@@ -180,11 +304,7 @@ pub fn run_netsh_command(args: &[String]) -> Result<String, NetError> {
         } else {
             format!("終了コード {:?}", status.code())
         };
-        Err(NetError::new(format!(
-            "netsh 失敗 [{}]: {}",
-            args.join(" "),
-            detail
-        )))
+        Err(NetError::new(format_netsh_error(args, &detail)))
     }
 }
 
@@ -477,5 +597,30 @@ mod tests {
         assert_eq!(parse_v6_router_discovery(en), Some(false));
 
         assert_eq!(parse_v6_router_discovery("unknown output"), None);
+    }
+
+    #[test]
+    fn test_format_netsh_error_produces_plain_japanese_explanations() {
+        let args = args_v4_static(
+            12,
+            Ipv4Addr::new(192, 168, 1, 50),
+            Ipv4Addr::new(255, 255, 255, 0),
+            None,
+            true,
+        );
+        let denied = format_netsh_error(&args, "The requested operation requires elevation.");
+        assert!(denied.starts_with("IPv4 アドレス設定に失敗しました。"));
+        assert!(denied.contains("管理者権限"));
+        assert!(denied.contains("詳細:"));
+
+        let not_found = format_netsh_error(&args_v4_dns_auto(12), "要素が見つかりません。");
+        assert!(not_found.starts_with("IPv4 DNS 設定に失敗しました。"));
+        assert!(not_found.contains("一覧を更新（F5）"));
+
+        let invalid = format_netsh_error(&args, "パラメーターが間違っています。");
+        assert!(invalid.contains("設定内容を見直してください"));
+
+        let fallback = format_netsh_error(&args_v6_router_discovery(12, true), "unknown err");
+        assert!(fallback.starts_with("IPv6 自動取得設定に失敗しました。"));
     }
 }

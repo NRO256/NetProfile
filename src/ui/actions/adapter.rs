@@ -3,15 +3,24 @@
 use netprofile_lib::net::{NetworkBackend, WindowsNetworkBackend};
 
 use super::super::ffi::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED,
-    LVIS_SELECTED, LVITEMW, LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE, LVM_INSERTITEMW,
-    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, MB_ICONERROR, SendMessageW,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, InvalidateRect, LVIF_STATE,
+    LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE,
+    LVM_INSERTITEMW, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, MB_ICONERROR, SendMessageW, WM_SETREDRAW,
 };
 use super::super::helpers::{set_window_text, to_wide};
 use super::super::state::{AppState, PendingModal, show_pending_modal, with_state, with_state_mut};
 
 /// ネットワークアダプタ一覧を再取得してコンボボックス・現在情報表示を更新する。
 pub fn refresh_adapters(announce: bool) {
+    refresh_adapters_with_options(announce, true);
+}
+
+/// 適用・復元完了後に、ステータスバー左ペインの完了要約を維持したままアダプタ表示を更新する。
+pub fn refresh_adapters_preserving_status() {
+    refresh_adapters_with_options(false, false);
+}
+
+fn refresh_adapters_with_options(announce: bool, update_status: bool) {
     let Some(show_all) = with_state(|s| {
         if s.is_busy {
             None
@@ -34,7 +43,7 @@ pub fn refresh_adapters(announce: bool) {
 
             state.adapters = adapters;
             rebuild_adapter_combo(state, prev_guid.as_deref());
-            refresh_current_adapter_view(state, announce);
+            refresh_current_adapter_view_with_status(state, announce, update_status);
             rebuild_profile_list(state, state.selected_profile_index());
             state.sync_controls_and_menu();
             None
@@ -110,30 +119,42 @@ pub fn on_adapter_combo_changed() {
 }
 
 pub fn refresh_current_adapter_view(state: &mut AppState, announce_uia: bool) {
+    refresh_current_adapter_view_with_status(state, announce_uia, true);
+}
+
+fn refresh_current_adapter_view_with_status(
+    state: &mut AppState,
+    announce_uia: bool,
+    update_status: bool,
+) {
     if let Some(adapter) = state.selected_adapter().cloned() {
         let text = adapter.format_detail_text();
         set_window_text(state.hwnd_edit_current, &text);
-        let status_word = if adapter.oper_up {
-            "接続中"
-        } else {
-            "未接続"
-        };
-        let v4 = adapter
-            .ipv4_addresses
-            .first()
-            .map(|(ip, p)| format!("{ip}/{p}"))
-            .unwrap_or_else(|| "なし".to_string());
-        let notice = format!(
-            "アダプタ: {} [{}] IPv4: {}",
-            adapter.friendly_name, status_word, v4
-        );
-        state.set_status(&notice, announce_uia);
+        if update_status {
+            let status_word = if adapter.oper_up {
+                "接続中"
+            } else {
+                "未接続"
+            };
+            let v4 = adapter
+                .ipv4_addresses
+                .first()
+                .map(|(ip, p)| format!("{ip}/{p}"))
+                .unwrap_or_else(|| "なし".to_string());
+            let notice = format!(
+                "アダプタ: {} [{}] IPv4: {}",
+                adapter.friendly_name, status_word, v4
+            );
+            state.set_status(&notice, announce_uia);
+        }
     } else {
         set_window_text(
             state.hwnd_edit_current,
             "利用可能なネットワークアダプタが見つかりません。",
         );
-        state.set_status("利用可能なネットワークアダプタがありません。", announce_uia);
+        if update_status {
+            state.set_status("利用可能なネットワークアダプタがありません。", announce_uia);
+        }
     }
 }
 
@@ -143,8 +164,9 @@ pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
     if hwnd == 0 {
         return;
     }
-    // SAFETY: ListView 全消去・行挿入・サブアイテム設定。
+    // SAFETY: WM_SETREDRAW で再描画を抑止して ListView 全消去・行挿入・選択設定を行い、完了後に再描画する。
     unsafe {
+        SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
         SendMessageW(hwnd, LVM_DELETEALLITEMS, 0, 0);
         for (i, prof) in state.store.profiles.iter().enumerate() {
             let mut name_w = to_wide(&prof.name);
@@ -196,5 +218,7 @@ pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
             SendMessageW(hwnd, LVM_SETITEMSTATE, sel, (&raw mut st) as isize);
             SendMessageW(hwnd, LVM_ENSUREVISIBLE, sel, 0);
         }
+        SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
     }
 }

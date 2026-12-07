@@ -93,6 +93,19 @@ pub struct NMHDR {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct NMLISTVIEW {
+    pub hdr: NMHDR,
+    pub i_item: i32,
+    pub i_sub_item: i32,
+    pub u_new_state: UINT,
+    pub u_old_state: UINT,
+    pub u_changed: UINT,
+    pub pt_action: POINT,
+    pub l_param: LPARAM,
+}
+
+#[repr(C)]
 pub struct LVCOLUMNW {
     pub mask: UINT,
     pub fmt: i32,
@@ -333,5 +346,22 @@ impl Default for OPENFILENAMEW {
             dw_reserved: 0,
             flags_ex: 0,
         }
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn test_nmlistview_x64_layout() {
+        assert_eq!(size_of::<NMLISTVIEW>(), 64);
+        assert_eq!(offset_of!(NMLISTVIEW, i_item), 24);
+        assert_eq!(offset_of!(NMLISTVIEW, u_new_state), 32);
+        assert_eq!(offset_of!(NMLISTVIEW, u_old_state), 36);
+        assert_eq!(offset_of!(NMLISTVIEW, u_changed), 40);
+        assert_eq!(offset_of!(NMLISTVIEW, pt_action), 44);
+        assert_eq!(offset_of!(NMLISTVIEW, l_param), 56);
     }
 }

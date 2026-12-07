@@ -15,9 +15,10 @@ use super::super::helpers::{
     run_privileged_worker, show_message_box,
 };
 use super::super::state::{
-    AppState, PendingModal, WorkerUiEvent, show_pending_modal, with_state, with_state_mut,
+    AppState, PendingModal, WorkerOperationKind, WorkerUiEvent, show_pending_modal, with_state,
+    with_state_mut,
 };
-use super::adapter::refresh_adapters;
+use super::adapter::refresh_adapters_preserving_status;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyTargetResolution {
@@ -137,6 +138,7 @@ pub fn action_apply_selected_profile() {
     let args = encode_apply_args(&task);
     launch_worker_async(
         hwnd,
+        WorkerOperationKind::Apply,
         args,
         format!("プロファイル「{}」の適用を開始しています...", prof.name),
     );
@@ -168,15 +170,17 @@ pub fn action_restore_last_snapshot() {
     let args = encode_restore_args(&snap, None);
     launch_worker_async(
         hwnd,
+        WorkerOperationKind::Restore,
         args,
         format!("{} を直前の状態へ復元しています...", snap.adapter_name),
     );
 }
 
-fn launch_worker_async(hwnd: HWND, args: Vec<String>, start_msg: String) {
+fn launch_worker_async(hwnd: HWND, op: WorkerOperationKind, args: Vec<String>, start_msg: String) {
     let (tx, rx) = mpsc::channel::<WorkerUiEvent>();
     with_state_mut(|s| {
         s.is_busy = true;
+        s.active_operation = Some(op);
         s.worker_rx = Some(rx);
         s.set_status(&start_msg, true);
         s.sync_controls_and_menu();
@@ -223,6 +227,10 @@ pub fn drain_worker_events() {
             WorkerUiEvent::Done(outcome) => {
                 let maybe_modal = with_state_mut(|s| {
                     s.is_busy = false;
+                    let op = s
+                        .active_operation
+                        .take()
+                        .unwrap_or(WorkerOperationKind::Apply);
                     s.worker_rx = None;
                     match outcome {
                         WorkerLaunchOutcome::CancelledByUac => {
@@ -247,11 +255,7 @@ pub fn drain_worker_events() {
                             need_refresh = true;
                             Some(PendingModal::Message {
                                 hwnd: s.hwnd_main,
-                                title: if report.success {
-                                    "適用完了".into()
-                                } else {
-                                    "適用結果".into()
-                                },
+                                title: completion_modal_title(op, report.success).into(),
                                 body: AppState::format_apply_report_body(&report),
                                 flags: if report.success {
                                     MB_ICONINFORMATION
@@ -266,7 +270,7 @@ pub fn drain_worker_events() {
                             s.sync_controls_and_menu();
                             Some(PendingModal::Message {
                                 hwnd: s.hwnd_main,
-                                title: "適用エラー".into(),
+                                title: failure_modal_title(op).into(),
                                 body: err_msg,
                                 flags: MB_ICONERROR,
                             })
@@ -282,10 +286,26 @@ pub fn drain_worker_events() {
     }
 
     if need_refresh {
-        refresh_adapters(false);
+        refresh_adapters_preserving_status();
     }
     for m in modals {
         show_pending_modal(m);
+    }
+}
+
+fn completion_modal_title(op: WorkerOperationKind, success: bool) -> &'static str {
+    match (op, success) {
+        (WorkerOperationKind::Apply, true) => "適用完了",
+        (WorkerOperationKind::Apply, false) => "適用結果",
+        (WorkerOperationKind::Restore, true) => "復元完了",
+        (WorkerOperationKind::Restore, false) => "復元結果",
+    }
+}
+
+fn failure_modal_title(op: WorkerOperationKind) -> &'static str {
+    match op {
+        WorkerOperationKind::Apply => "適用エラー",
+        WorkerOperationKind::Restore => "復元エラー",
     }
 }
 
@@ -368,6 +388,34 @@ mod tests {
             ApplyTargetResolution::PreferredMissing {
                 preferred_guid: "{33333333-3333-3333-3333-333333333333}".into(),
             }
+        );
+    }
+
+    #[test]
+    fn test_worker_operation_modal_titles() {
+        assert_eq!(
+            completion_modal_title(WorkerOperationKind::Apply, true),
+            "適用完了"
+        );
+        assert_eq!(
+            completion_modal_title(WorkerOperationKind::Apply, false),
+            "適用結果"
+        );
+        assert_eq!(
+            completion_modal_title(WorkerOperationKind::Restore, true),
+            "復元完了"
+        );
+        assert_eq!(
+            completion_modal_title(WorkerOperationKind::Restore, false),
+            "復元結果"
+        );
+        assert_eq!(
+            failure_modal_title(WorkerOperationKind::Apply),
+            "適用エラー"
+        );
+        assert_eq!(
+            failure_modal_title(WorkerOperationKind::Restore),
+            "復元エラー"
         );
     }
 }

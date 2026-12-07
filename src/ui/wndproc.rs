@@ -15,12 +15,13 @@ use super::controls::{
 use super::ffi::{
     BN_CLICKED, CBN_SELCHANGE, COLOR_BTNFACE, COLOR_WINDOWTEXT, DefWindowProcW, DeleteObject,
     DestroyMenu, DestroyWindow, GetCursorPos, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
-    GetWindowRect, HWND, IsZoomed, LPARAM, LRESULT, LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, NM_DBLCLK, NMHDR, POINT,
-    PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetBkMode,
-    SetTextColor, SetWindowPos, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
-    WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NOTIFY, WM_SIZE, WPARAM,
+    GetWindowRect, HWND, IsZoomed, LPARAM, LRESULT, LVIF_STATE, LVIS_SELECTED, LVN_ITEMCHANGED,
+    MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    NM_DBLCLK, NMHDR, NMLISTVIEW, POINT, PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetBkMode, SetTextColor, SetWindowPos, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_NOTIFY, WM_SIZE, WPARAM,
 };
 use super::helpers::{scale_dpi, show_message_box};
 use super::layout::relayout;
@@ -177,7 +178,13 @@ fn on_notify(lparam: LPARAM) {
     if hdr.id_from == IDC_LIST_PROFILES {
         match hdr.code {
             LVN_ITEMCHANGED => {
-                with_state(|s| s.sync_controls_and_menu());
+                // SAFETY: LVN_ITEMCHANGED の lparam は NMLISTVIEW ポインタ。
+                let nmlv = unsafe { &*(lparam as *const NMLISTVIEW) };
+                if (nmlv.u_changed & LVIF_STATE) != 0
+                    && ((nmlv.u_new_state ^ nmlv.u_old_state) & LVIS_SELECTED) != 0
+                {
+                    with_state(|s| s.sync_controls_and_menu());
+                }
             }
             NM_DBLCLK => {
                 actions::action_edit_profile();

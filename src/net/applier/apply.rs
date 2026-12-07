@@ -115,16 +115,19 @@ where
         return handle_apply_failure(backend, ctx, err, details, &mut on_progress);
     }
 
-    // ステップ 3: 事後検証
+    // ステップ 3: 事後検証（OS 反映ラグ対策で警告時のみ最大2回・250ms間隔で再検証）
     on_progress(ApplyStepProgress {
         step_index: 4,
         total_steps: 5,
         message: "適用後のネットワーク状態を確認しています...".to_string(),
     });
-    if let Ok(after_list) = backend.list_adapters(true)
-        && let Ok(after) = resolve_adapter(&after_list, adapter_guid)
-    {
-        let warnings = verify_applied_profile(after, profile);
+    if let Some((after, warnings)) = verify_with_retry(
+        backend,
+        adapter_guid,
+        profile,
+        2,
+        std::time::Duration::from_millis(250),
+    ) {
         if warnings.is_empty() {
             if !after.oper_up {
                 details.push(
@@ -162,6 +165,31 @@ where
         details,
         snapshot_ini,
     }
+}
+
+fn verify_with_retry<B: NetworkBackend>(
+    backend: &B,
+    adapter_guid: &str,
+    profile: &NetworkProfile,
+    max_retries: usize,
+    retry_delay: std::time::Duration,
+) -> Option<(NetworkAdapterInfo, Vec<String>)> {
+    let mut last_result = None;
+    for attempt in 0..=max_retries {
+        if attempt > 0 && !retry_delay.is_zero() {
+            std::thread::sleep(retry_delay);
+        }
+        if let Ok(after_list) = backend.list_adapters(true)
+            && let Ok(after) = resolve_adapter(&after_list, adapter_guid)
+        {
+            let warnings = verify_applied_profile(after, profile);
+            if warnings.is_empty() {
+                return Some((after.clone(), warnings));
+            }
+            last_result = Some((after.clone(), warnings));
+        }
+    }
+    last_result
 }
 
 fn handle_apply_failure<B, F>(
@@ -462,5 +490,64 @@ mod tests {
                 |a| a == "ipv6" && c.iter().any(|x| x == "set" || x == "delete" || x == "add")
             ))
         );
+    }
+
+    #[test]
+    fn test_verify_with_retry_recovers_after_transient_mismatch() {
+        use std::cell::Cell;
+
+        struct DelayedBackend {
+            calls: Cell<usize>,
+        }
+
+        impl NetworkBackend for DelayedBackend {
+            fn list_adapters(
+                &self,
+                _include_all: bool,
+            ) -> Result<Vec<NetworkAdapterInfo>, NetError> {
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                let mut adapter = mock_adapter();
+                if n >= 2 {
+                    adapter.ipv4_dhcp_enabled = false;
+                    adapter.ipv4_addresses = vec![(Ipv4Addr::new(10, 1, 1, 50), 24)];
+                }
+                Ok(vec![adapter])
+            }
+
+            fn run_netsh(&self, _args: &[String]) -> Result<String, NetError> {
+                Ok(String::new())
+            }
+        }
+
+        let backend = DelayedBackend {
+            calls: Cell::new(0),
+        };
+        let profile = NetworkProfile {
+            id: "delayed".into(),
+            name: "遅延反映".into(),
+            preferred_adapter_guid: None,
+            memo: String::new(),
+            ipv4: Ipv4Profile {
+                ip_mode: Ipv4Mode::Static,
+                address: Some(Ipv4Addr::new(10, 1, 1, 50)),
+                subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+                gateway: None,
+                dns_mode: DnsMode::Unchanged,
+                ..Default::default()
+            },
+            ipv6: Ipv6Profile::default(),
+        };
+
+        let (_, warnings) = verify_with_retry(
+            &backend,
+            "{12345678-1234-1234-1234-123456789ABC}",
+            &profile,
+            2,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(backend.calls.get(), 2);
     }
 }

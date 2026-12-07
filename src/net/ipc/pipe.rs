@@ -340,7 +340,9 @@ impl NamedPipeServer {
         }
         // 現ユーザー SID と Administrators のみアクセス許可する SDDL（SID 取得失敗時はフェイルクローズド）
         let sid = current_user_sid_string().ok_or_else(|| {
-            NetError::new("現在のユーザー SID を取得できないため名前付きパイプを作成できません。")
+            NetError::new(
+                "現在のユーザー情報を取得できないため、特権処理との通信路を作成できません。",
+            )
         })?;
         let sddl = format!("D:(A;;GA;;;{sid})(A;;GA;;;BA)");
         let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
@@ -356,7 +358,7 @@ impl NamedPipeServer {
         };
         if ok == 0 || sd.is_null() {
             return Err(NetError::new(
-                "名前付きパイプ用セキュリティ記述子の生成に失敗しました。",
+                "特権処理との通信路のアクセス制御設定に失敗しました。",
             ));
         }
 
@@ -385,7 +387,7 @@ impl NamedPipeServer {
         }
         let handle = RawHandleGuard::new(raw_handle).ok_or_else(|| {
             NetError::new(format!(
-                "名前付きパイプの作成に失敗しました: {}",
+                "特権処理との通信路を作成できませんでした (エラー: {})",
                 std::io::Error::last_os_error()
             ))
         })?;
@@ -431,7 +433,7 @@ impl NamedPipeServer {
             total_bytes = total_bytes.saturating_add(read_bytes);
             if total_bytes > MAX_PIPE_TOTAL_BYTES {
                 return Err(NetError::new(
-                    "名前付きパイプの受信データ量が上限 (4 MiB) を超過しました。",
+                    "特権処理からの受信データ量が上限 (4 MiB) を超えたため中止しました。",
                 ));
             }
             // 生バイト列で改行位置まで蓄積し、UTF-8 多バイト文字のチャンク境界分断を防ぐ
@@ -449,8 +451,7 @@ impl NamedPipeServer {
             }
         }
 
-        final_report
-            .ok_or_else(|| NetError::new("特権ワーカーから完了レポートを受信できませんでした。"))
+        final_report.ok_or_else(|| NetError::new("特権処理から完了結果を受け取れませんでした。"))
     }
 
     #[cfg(windows)]
@@ -475,7 +476,7 @@ impl NamedPipeServer {
         }
         if err != ERROR_IO_PENDING {
             return Err(NetError::new(format!(
-                "名前付きパイプ接続待機に失敗しました (エラー: {err})"
+                "特権処理からの応答待機に失敗しました (エラー: {err})"
             )));
         }
 
@@ -489,7 +490,7 @@ impl NamedPipeServer {
         if wait_rc != WAIT_OBJECT_0 {
             cancel_overlapped_io(self.handle.raw(), &mut ov);
             return Err(NetError::new(
-                "名前付きパイプの接続待機がキャンセルされました。",
+                "特権処理からの応答待機がキャンセルされました。",
             ));
         }
 
@@ -501,7 +502,7 @@ impl NamedPipeServer {
             let ov_err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
             if ov_err != ERROR_PIPE_CONNECTED {
                 return Err(NetError::new(format!(
-                    "名前付きパイプ接続待機に失敗しました (エラー: {ov_err})"
+                    "特権処理からの応答待機に失敗しました (エラー: {ov_err})"
                 )));
             }
         }
@@ -518,7 +519,7 @@ impl NamedPipeServer {
         let ok = unsafe { GetNamedPipeClientProcessId(self.handle.raw(), &raw mut client_pid) };
         if ok == 0 || client_pid != exp_pid {
             return Err(NetError::new(format!(
-                "名前付きパイプのクライアント PID が一致しません (期待: {exp_pid}, 実際: {client_pid})"
+                "特権処理のプロセス検証に失敗したため通信を遮断しました (期待: {exp_pid}, 実際: {client_pid})"
             )));
         }
         Ok(())
@@ -552,7 +553,7 @@ impl NamedPipeServer {
             }
             if err != ERROR_IO_PENDING {
                 return Err(NetError::new(format!(
-                    "名前付きパイプの読み取りに失敗しました (エラー: {err})"
+                    "特権処理からの結果読み取りに失敗しました (エラー: {err})"
                 )));
             }
             let handles = [self.io_event.raw(), self.cancel_all.raw()];
@@ -561,7 +562,7 @@ impl NamedPipeServer {
             if wait_rc != WAIT_OBJECT_0 {
                 cancel_overlapped_io(self.handle.raw(), &mut ov);
                 return Err(NetError::new(
-                    "名前付きパイプの読み取りがキャンセルされました。",
+                    "特権処理からの結果読み取りがキャンセルされました。",
                 ));
             }
             // SAFETY: IO 完了後の読み取りバイト数を取得する。
@@ -574,10 +575,12 @@ impl NamedPipeServer {
                     return Ok(None);
                 }
                 if ov_err == ERROR_OPERATION_ABORTED {
-                    return Err(NetError::new("名前付きパイプの読み取りが中断されました。"));
+                    return Err(NetError::new(
+                        "特権処理からの結果読み取りが中断されました。",
+                    ));
                 }
                 return Err(NetError::new(format!(
-                    "名前付きパイプの読み取りに失敗しました (エラー: {ov_err})"
+                    "特権処理からの結果読み取りに失敗しました (エラー: {ov_err})"
                 )));
             }
         }
@@ -653,7 +656,7 @@ impl NamedPipeClient {
         };
         let handle = RawHandleGuard::new(raw_handle).ok_or_else(|| {
             NetError::new(format!(
-                "名前付きパイプへの接続に失敗しました: {}",
+                "親プロセスとの通信路への接続に失敗しました: {}",
                 std::io::Error::last_os_error()
             ))
         })?;
@@ -693,7 +696,7 @@ impl NamedPipeClient {
                     )
                 };
                 if ok == 0 || written == 0 {
-                    return Err(NetError::new("パイプ書き込みに失敗しました。"));
+                    return Err(NetError::new("親プロセスへの結果送信に失敗しました。"));
                 }
                 data = &data[written as usize..];
             }

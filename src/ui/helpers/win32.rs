@@ -109,9 +109,9 @@ pub fn ask_confirm_default_no(hwnd: HWND, title: &str, body: &str) -> bool {
 pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     let wide = to_wide(text);
     let byte_len = wide.len() * std::mem::size_of::<u16>();
-    // SAFETY: Win32 クリップボード標準手順。EmptyClipboard 失敗時はメモリ解放して中断。
+    // SAFETY: Win32 クリップボード標準手順。他アプリ占有時は 15ms 間隔で最大 3 回リトライする。
     unsafe {
-        if OpenClipboard(hwnd) == 0 {
+        if !retry_open_clipboard(hwnd) {
             return false;
         }
         if EmptyClipboard() == 0 {
@@ -141,6 +141,36 @@ pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     }
 }
 
+fn retry_open_clipboard(hwnd: HWND) -> bool {
+    retry_open_clipboard_with(
+        || {
+            // SAFETY: Win32 OpenClipboard 呼び出し。
+            unsafe { OpenClipboard(hwnd) != 0 }
+        },
+        3,
+        std::time::Duration::from_millis(15),
+    )
+}
+
+fn retry_open_clipboard_with<F>(
+    mut try_open: F,
+    max_retries: usize,
+    delay: std::time::Duration,
+) -> bool
+where
+    F: FnMut() -> bool,
+{
+    for attempt in 0..=max_retries {
+        if try_open() {
+            return true;
+        }
+        if attempt < max_retries && !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+    }
+    false
+}
+
 pub fn open_with_shell(hwnd: HWND, target: &str) {
     let op = to_wide("open");
     let f = to_wide(target);
@@ -166,5 +196,32 @@ mod tests {
         assert_eq!(scale_dpi(100, 96), 100);
         assert_eq!(scale_dpi(100, 144), 150);
         assert_eq!(scale_dpi(100, 192), 200);
+    }
+
+    #[test]
+    fn test_retry_open_clipboard_with_succeeds_and_exhausts() {
+        let mut calls = 0usize;
+        let ok = retry_open_clipboard_with(
+            || {
+                calls += 1;
+                calls == 3
+            },
+            3,
+            std::time::Duration::ZERO,
+        );
+        assert!(ok);
+        assert_eq!(calls, 3);
+
+        let mut fail_calls = 0usize;
+        let ng = retry_open_clipboard_with(
+            || {
+                fail_calls += 1;
+                false
+            },
+            3,
+            std::time::Duration::ZERO,
+        );
+        assert!(!ng);
+        assert_eq!(fail_calls, 4);
     }
 }

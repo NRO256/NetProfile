@@ -46,7 +46,7 @@ where
     let worker_exe = get_exe_dir().join("netprofile-apply.exe");
     if !worker_exe.is_file() {
         return WorkerLaunchOutcome::Failed(format!(
-            "特権適用ワーカーが見つかりません: {}",
+            "管理者権限で設定を変更するプログラム (netprofile-apply.exe) が見つかりません。\nnetprofile.exe と同じフォルダに配置されているか確認してください。\n参照先: {}",
             worker_exe.display()
         ));
     }
@@ -91,9 +91,7 @@ where
         if err == ERROR_CANCELLED {
             return WorkerLaunchOutcome::CancelledByUac;
         }
-        return WorkerLaunchOutcome::Failed(format!(
-            "特権ワーカーの起動に失敗しました (Win32 エラー: {err})"
-        ));
+        return WorkerLaunchOutcome::Failed(format_worker_launch_error(err));
     }
 
     if sei.h_process == 0 {
@@ -136,7 +134,7 @@ where
         cancel_token.cancel_all();
         let _ = reader_handle.join();
         return WorkerLaunchOutcome::Failed(
-            "特権適用ワーカーがタイムアウトしました (180秒)。ネットワーク状態を再読込して確認してください。"
+            "ネットワーク設定の変更処理が制限時間 (180秒) 内に完了しませんでした。一覧を更新（F5）して現在の状態を確認してください。"
                 .to_string(),
         );
     }
@@ -159,22 +157,43 @@ where
                 WorkerLaunchOutcome::Completed(ApplyReport {
                     success: true,
                     rolled_back: false,
-                    summary: "ネットワーク設定の適用が完了しました。".to_string(),
+                    summary: "ネットワーク設定の変更処理が完了しました。".to_string(),
                     details: vec![e.message],
                     snapshot_ini: None,
                 })
             } else {
                 WorkerLaunchOutcome::Failed(format!(
-                    "特権ワーカーが異常終了しました (終了コード: {exit_code}) / {}",
+                    "ネットワーク設定の変更処理が異常終了しました。内容を確認してください: {} (終了コード: {exit_code})",
                     e.message
                 ))
             }
         }
         (Err(()), _) => WorkerLaunchOutcome::Failed(format!(
-            "特権ワーカー終了後、進捗パイプの完了待機がタイムアウトしました (終了コード: {exit_code})"
+            "ネットワーク設定処理は終了しましたが、結果の受け取りがタイムアウトしました。一覧を更新（F5）して現在の状態を確認してください (終了コード: {exit_code})。"
         )),
-        (_, Err(_)) => {
-            WorkerLaunchOutcome::Failed("進捗受信スレッドでエラーが発生しました。".into())
-        }
+        (_, Err(_)) => WorkerLaunchOutcome::Failed(
+            "設定変更結果の受信中に予期しないエラーが発生しました。一覧を更新（F5）して状態を確認してください。"
+                .into(),
+        ),
     }
+}
+
+fn format_worker_launch_error(err: u32) -> String {
+    let guidance = match err {
+        2 => {
+            "netprofile-apply.exe が見つかりません。netprofile.exe と同じフォルダに配置されているか確認してください。"
+        }
+        5 => {
+            "アクセスが拒否されました。ウイルス対策ソフトの遮断や実行権限、管理者権限の確認を行ってください。"
+        }
+        740 => {
+            "管理者権限への昇格が許可されませんでした。UAC 確認画面で「はい」を選択して実行してください。"
+        }
+        _ => {
+            "ウイルス対策ソフトの干渉や、netprofile-apply.exe の配置・管理者権限を確認してください。"
+        }
+    };
+    format!(
+        "管理者権限での設定変更プログラムを起動できませんでした。{guidance} (Win32 エラー: {err})"
+    )
 }

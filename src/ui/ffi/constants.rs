@@ -48,6 +48,7 @@ pub const SBARS_SIZEGRIP: DWORD = 0x0100;
 // --- メッセージ ---
 pub const WM_DESTROY: UINT = 0x0002;
 pub const WM_SIZE: UINT = 0x0005;
+pub const WM_SETREDRAW: UINT = 0x000B;
 pub const WM_CLOSE: UINT = 0x0010;
 pub const WM_GETMINMAXINFO: UINT = 0x0024;
 pub const WM_SETFONT: UINT = 0x0030;

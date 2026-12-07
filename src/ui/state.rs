@@ -16,6 +16,13 @@ use super::ffi::{
 use super::helpers::{is_elevated_admin, show_message_box, to_wide};
 use super::theme::create_ui_font;
 
+/// 非同期特権ワーカーの操作種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerOperationKind {
+    Apply,
+    Restore,
+}
+
 /// バックグラウンド適用スレッドからの通知イベント。
 pub enum WorkerUiEvent {
     Progress(ApplyStepProgress),
@@ -79,6 +86,7 @@ pub struct AppState {
     pub adapters: Vec<NetworkAdapterInfo>,
     pub selected_adapter_idx: Option<usize>,
     pub is_busy: bool,
+    pub active_operation: Option<WorkerOperationKind>,
     pub worker_rx: Option<Receiver<WorkerUiEvent>>,
     pub last_status_left: String,
 
@@ -284,6 +292,7 @@ impl AppState {
             adapters: Vec::new(),
             selected_adapter_idx: None,
             is_busy: false,
+            active_operation: None,
             worker_rx: None,
             last_status_left: String::new(),
             hwnd_lbl_adapter: 0,

@@ -156,15 +156,22 @@ pub fn action_copy_current_adapter() {
             .map(|a| (s.hwnd_main, a.format_detail_text()))
     })
     .flatten();
-    if let Some((hwnd, text)) = info
-        && copy_text_to_clipboard(hwnd, &text)
-    {
-        with_state_mut(|s| {
-            s.set_status(
-                "現在のネットワーク設定をクリップボードへコピーしました。",
-                true,
-            );
-        });
+    if let Some((hwnd, text)) = info {
+        if copy_text_to_clipboard(hwnd, &text) {
+            with_state_mut(|s| {
+                s.set_status(
+                    "現在のネットワーク設定をクリップボードへコピーしました。",
+                    true,
+                );
+            });
+        } else {
+            let msg =
+                "クリップボードへのコピーに失敗しました。他アプリが占有している可能性があります。";
+            with_state_mut(|s| {
+                s.set_status(msg, true);
+            });
+            show_message_box(hwnd, "コピーエラー", msg, MB_ICONWARNING);
+        }
     }
 }
 

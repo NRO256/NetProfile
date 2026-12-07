@@ -54,6 +54,7 @@ unsafe extern "system" {
     ) -> HWND;
     pub fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> BOOL;
     pub fn UpdateWindow(h_wnd: HWND) -> BOOL;
+    pub fn InvalidateRect(h_wnd: HWND, lp_rect: *const RECT, b_erase: BOOL) -> BOOL;
     pub fn DestroyWindow(h_wnd: HWND) -> BOOL;
     pub fn DefWindowProcW(h_wnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
     pub fn GetMessageW(

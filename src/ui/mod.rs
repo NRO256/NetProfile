@@ -28,16 +28,18 @@ use ffi::{
     InitCommonControlsEx, IsDialogMessageW, LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT, LVCF_SUBITEM,
     LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
     LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_REPORT, LVS_SHOWSELALWAYS,
-    LVS_SINGLESEL, LoadCursorW, LoadIconW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG,
-    MonitorFromWindow, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
-    SendMessageW, SetDefaultDllDirectories, SetFocus, SetProcessDpiAwarenessContext, ShowWindow,
-    TranslateMessage, UpdateWindow, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    LVS_SINGLESEL, LoadCursorW, LoadIconW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MSG, MonitorFromWindow, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT, SW_SHOWMAXIMIZED,
+    SW_SHOWNORMAL, SendMessageW, SetDefaultDllDirectories, SetFocus, SetProcessDpiAwarenessContext,
+    ShowWindow, TranslateMessage, UpdateWindow, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
     WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
-use helpers::{get_window_dpi, scale_dpi, set_sound_enabled, to_wide};
+use helpers::{get_window_dpi, scale_dpi, set_sound_enabled, show_message_box, to_wide};
 use layout::relayout;
 use shortcuts::handle_pre_translate_key;
-use state::{AppInitParams, AppState, format_window_title, set_app_state, with_state};
+use state::{
+    AppInitParams, AppState, format_window_title, set_app_state, with_state, with_state_mut,
+};
 use theme::{apply_explorer_theme, create_ui_font};
 use wndproc::main_wnd_proc;
 
@@ -81,7 +83,7 @@ pub fn run_app() -> Result<(), String> {
 
     let (data_dir, is_fallback_dir) = resolve_data_dir();
     let config = AppConfig::load_from_path(&data_dir.join("config.ini"));
-    let (store, _diag) = ProfileStore::load_from_path(&data_dir.join("profiles.ini"));
+    let (store, startup_diag) = ProfileStore::load_from_path(&data_dir.join("profiles.ini"));
     let last_snapshot = SnapshotStore::load_from_path(&data_dir.join("last_snapshot.ini"));
     set_sound_enabled(config.sound_enabled);
 
@@ -190,6 +192,21 @@ pub fn run_app() -> Result<(), String> {
             SetFocus(s.hwnd_list_profiles);
         }
     });
+
+    if !startup_diag.is_empty() {
+        let diag_count = startup_diag.len();
+        with_state_mut(|s| {
+            s.set_status(
+                &format!("profiles.ini に {diag_count} 件の読み込みエラーがあり一部除外しました。"),
+                true,
+            );
+        });
+        let body = format!(
+            "profiles.ini の読み込み時に {diag_count} 件の不正な項目が見つかったため、該当プロファイルを除外して起動しました。\r\n\r\n{}",
+            startup_diag.join("\r\n")
+        );
+        show_message_box(hwnd_main, "プロファイル読み込み警告", &body, MB_ICONWARNING);
+    }
 
     // メッセージループ（先行キーボードショートカット＋IsDialogMessageW）
     // SAFETY: 標準 Win32 メッセージループ。
