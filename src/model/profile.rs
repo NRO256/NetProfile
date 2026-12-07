@@ -201,6 +201,16 @@ pub struct NetworkProfile {
     pub ipv6: Ipv6Profile,
 }
 
+impl NetworkProfile {
+    /// IPv4 / IPv6 の IP・DNS 4モードがすべて「変更しない」かどうかを返す。
+    pub fn is_all_unchanged(&self) -> bool {
+        self.ipv4.ip_mode == Ipv4Mode::Unchanged
+            && self.ipv4.dns_mode == DnsMode::Unchanged
+            && self.ipv6.ip_mode == Ipv6Mode::Unchanged
+            && self.ipv6.dns_mode == DnsMode::Unchanged
+    }
+}
+
 /// 特権ワーカーへ渡す適用タスク。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyTask {

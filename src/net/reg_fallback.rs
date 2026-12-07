@@ -48,6 +48,65 @@ impl Drop for RegKeyGuard {
     }
 }
 
+/// 接続中・未接続を問わず、レジストリ（`KEY_READ`）の `NameServer` 値から
+/// 静的 DNS 設定の有無を判定して `ipv4_static_dns_configured` / `ipv6_static_dns_configured` へ反映する。
+/// `from_offline_store` は変更しない。
+pub fn enrich_dns_origin_flags(adapter: &mut NetworkAdapterInfo) {
+    if validate_adapter_guid(&adapter.adapter_guid).is_err() {
+        return;
+    }
+
+    let v4_subkey = format!(
+        r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{}",
+        adapter.adapter_guid
+    );
+    if let Some(key) = open_hklm_read(&v4_subkey) {
+        let ns = read_sz(key.0, "NameServer");
+        adapter.ipv4_static_dns_configured = classify_v4_static_dns(true, ns.as_deref());
+    } else {
+        adapter.ipv4_static_dns_configured = classify_v4_static_dns(false, None);
+    }
+
+    let v6_subkey = format!(
+        r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\{}",
+        adapter.adapter_guid
+    );
+    if let Some(key) = open_hklm_read(&v6_subkey) {
+        let ns = read_sz(key.0, "NameServer");
+        adapter.ipv6_static_dns_configured = classify_v6_static_dns(true, ns.as_deref());
+    } else {
+        adapter.ipv6_static_dns_configured = classify_v6_static_dns(false, None);
+    }
+}
+
+fn parse_v4_name_server(ns: &str) -> Vec<Ipv4Addr> {
+    ns.split([',', ' '])
+        .filter_map(|tok| tok.trim().parse::<Ipv4Addr>().ok())
+        .filter(|dns| !dns.is_unspecified())
+        .collect()
+}
+
+fn parse_v6_name_server(ns: &str) -> Vec<Ipv6Addr> {
+    ns.split([',', ' '])
+        .filter_map(|tok| tok.trim().parse::<Ipv6Addr>().ok())
+        .filter(|dns| !dns.is_unspecified())
+        .collect()
+}
+
+fn classify_v4_static_dns(key_opened: bool, name_server: Option<&str>) -> Option<bool> {
+    if !key_opened {
+        return None;
+    }
+    Some(name_server.is_some_and(|ns| !parse_v4_name_server(ns).is_empty()))
+}
+
+fn classify_v6_static_dns(key_opened: bool, name_server: Option<&str>) -> Option<bool> {
+    if !key_opened {
+        return None;
+    }
+    Some(name_server.is_some_and(|ns| !parse_v6_name_server(ns).is_empty()))
+}
+
 /// 未接続アダプタの静的構成を OS の TCP/IP 構成ストアから読み取り専用で補完する。
 pub fn enrich_disconnected_adapter(adapter: &mut NetworkAdapterInfo) {
     if validate_adapter_guid(&adapter.adapter_guid).is_err() {
@@ -130,13 +189,9 @@ fn apply_v4_registry_values(
     if adapter.ipv4_dns_servers.is_empty()
         && let Some(ns) = name_server
     {
-        for tok in ns.split([',', ' ']) {
-            if let Ok(dns) = tok.trim().parse::<Ipv4Addr>()
-                && !dns.is_unspecified()
-            {
-                adapter.ipv4_dns_servers.push(dns);
-                enriched = true;
-            }
+        for dns in parse_v4_name_server(ns) {
+            adapter.ipv4_dns_servers.push(dns);
+            enriched = true;
         }
     }
     enriched
@@ -149,13 +204,9 @@ fn apply_v6_registry_values(adapter: &mut NetworkAdapterInfo, name_server: Optio
     if adapter.ipv6_dns_servers.is_empty()
         && let Some(ns) = name_server
     {
-        for tok in ns.split([',', ' ']) {
-            if let Ok(dns) = tok.trim().parse::<Ipv6Addr>()
-                && !dns.is_unspecified()
-            {
-                adapter.ipv6_dns_servers.push(dns);
-                enriched = true;
-            }
+        for dns in parse_v6_name_server(ns) {
+            adapter.ipv6_dns_servers.push(dns);
+            enriched = true;
         }
     }
     enriched
@@ -318,6 +369,9 @@ mod tests {
             ipv6_gateways: Vec::new(),
             ipv6_dns_servers: Vec::new(),
             from_offline_store: false,
+            ipv4_static_dns_configured: None,
+            ipv6_static_dns_configured: None,
+            ipv6_has_manual_address: false,
         }
     }
 
@@ -364,6 +418,26 @@ mod tests {
                 "2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap(),
                 "2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap(),
             ]
+        );
+    }
+
+    #[test]
+    fn test_classify_static_dns_from_name_server() {
+        assert_eq!(classify_v4_static_dns(false, None), None);
+        assert_eq!(classify_v4_static_dns(true, None), Some(false));
+        assert_eq!(classify_v4_static_dns(true, Some("")), Some(false));
+        assert_eq!(classify_v4_static_dns(true, Some("0.0.0.0")), Some(false));
+        assert_eq!(
+            classify_v4_static_dns(true, Some("1.1.1.1, 8.8.8.8")),
+            Some(true)
+        );
+
+        assert_eq!(classify_v6_static_dns(false, None), None);
+        assert_eq!(classify_v6_static_dns(true, Some("")), Some(false));
+        assert_eq!(classify_v6_static_dns(true, Some("::")), Some(false));
+        assert_eq!(
+            classify_v6_static_dns(true, Some("2606:4700:4700::1111")),
+            Some(true)
         );
     }
 }

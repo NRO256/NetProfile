@@ -11,8 +11,8 @@ use crate::validation::{validate_adapter_guid, validate_profile};
 use super::restore::restore_snapshot_scoped;
 use super::verify::verify_applied_profile;
 use super::{
-    RestoreScope, clear_existing_ipv6_state, failure_report, now_timestamp_string, resolve_adapter,
-    resolve_if6_index,
+    RestoreScope, apply_ipv4_static_primary, clear_existing_ipv6_state, failure_report,
+    now_timestamp_string, resolve_adapter, resolve_if6_index,
 };
 
 struct RollbackContext<'a> {
@@ -233,20 +233,7 @@ fn apply_ipv4<B: NetworkBackend>(
             let mask = v4
                 .subnet_mask
                 .ok_or_else(|| NetError::new("IPv4 サブネットマスクが未指定です。"))?;
-            if v4.gateway.is_some() {
-                backend.run_netsh(&netsh::args_v4_static(if4, ip, mask, v4.gateway, false))?;
-            } else {
-                // gateway=none で失敗する既存状態に備え、フォールバック（gateway 省略）を試行する
-                let primary = netsh::args_v4_static(if4, ip, mask, None, true);
-                if let Err(first_err) = backend.run_netsh(&primary) {
-                    let fallback = netsh::args_v4_static(if4, ip, mask, None, false);
-                    backend.run_netsh(&fallback).map_err(|fb_err| {
-                        NetError::new(format!(
-                            "IPv4 静的設定（GWなし）に失敗しました: {first_err} / フォールバック: {fb_err}"
-                        ))
-                    })?;
-                }
-            }
+            apply_ipv4_static_primary(backend, if4, ip, mask, v4.gateway)?;
             details.push(format!("IPv4 を固定設定 ({ip} / {mask}) へ変更しました。"));
         }
     }

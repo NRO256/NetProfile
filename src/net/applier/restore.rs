@@ -5,7 +5,8 @@ use crate::net::{NetworkBackend, netsh};
 use crate::validation::validate_adapter_guid;
 
 use super::{
-    RestoreScope, clear_existing_ipv6_state, failure_report, resolve_adapter, resolve_if6_index,
+    RestoreScope, apply_ipv4_static_primary, clear_existing_ipv6_state, failure_report,
+    resolve_adapter, resolve_if6_index,
 };
 
 /// マルチホーム対応スナップショットからアダプタ状態を復元する。
@@ -112,13 +113,7 @@ fn restore_ipv4_ip<B: NetworkBackend>(
         }
     } else if let Some((first_ip, first_mask)) = snap.v4_addresses.first().copied() {
         let gw = snap.v4_gateways.first().copied();
-        if let Err(e) = backend.run_netsh(&netsh::args_v4_static(
-            if4,
-            first_ip,
-            first_mask,
-            gw,
-            gw.is_none(),
-        )) {
+        if let Err(e) = apply_ipv4_static_primary(backend, if4, first_ip, first_mask, gw) {
             details.push(format!("IPv4 固定復元失敗: {e}"));
             all_ok = false;
         }
@@ -127,6 +122,16 @@ fn restore_ipv4_ip<B: NetworkBackend>(
                 backend.run_netsh(&netsh::args_v4_add_address(if4, *extra_ip, *extra_mask))
             {
                 details.push(format!("IPv4 追加アドレス復元失敗 ({extra_ip}): {e}"));
+                all_ok = false;
+            }
+        }
+        for (idx, extra_gw) in snap.v4_gateways.iter().skip(1).enumerate() {
+            if let Err(e) = backend.run_netsh(&netsh::args_v4_add_gateway(
+                if4,
+                *extra_gw,
+                (idx + 2) as u32,
+            )) {
+                details.push(format!("IPv4 追加ゲートウェイ復元失敗 ({extra_gw}): {e}"));
                 all_ok = false;
             }
         }
@@ -333,5 +338,89 @@ mod tests {
                 .iter()
                 .any(|d| d.contains("IPv6 優先 DNS 復元失敗"))
         );
+    }
+
+    #[test]
+    fn test_restore_ipv4_gateway_none_fallback_and_multi_gateway() {
+        use std::net::Ipv4Addr;
+
+        let backend = MockBackend {
+            adapters: vec![mock_adapter()],
+            fail_on_contains: Some("gateway=none".to_string()),
+            commands: RefCell::new(Vec::new()),
+        };
+        let snap = SnapshotRecord {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".into(),
+            adapter_name: "イーサネット".into(),
+            captured_at: "2026-12-07 09:30:00".into(),
+            v4_dhcp: false,
+            v4_addresses: vec![(
+                Ipv4Addr::new(192, 168, 10, 50),
+                Ipv4Addr::new(255, 255, 255, 0),
+            )],
+            v4_gateways: vec![],
+            v4_dns_auto: true,
+            v4_dns: vec![Ipv4Addr::new(192, 168, 10, 1)],
+            v6_router_discovery: Some(true),
+            v6_addresses: vec![],
+            v6_gateways: vec![],
+            v6_dns_auto: true,
+            v6_dns: vec!["fe80::1".parse().unwrap()],
+        };
+        let report = restore_snapshot(&backend, &snap, |_| {});
+        assert!(report.success);
+        let cmds = backend.commands.borrow();
+        assert!(cmds.iter().any(|c| {
+            let s = c.join(" ");
+            s.contains("address=192.168.10.50") && !s.contains("gateway=")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.join(" ")
+                .contains("ipv4 set dnsservers name=12 source=dhcp")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.join(" ")
+                .contains("ipv6 set dnsservers name=12 source=dhcp")
+        }));
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| c.join(" ").contains("dnsservers name=12 source=static"))
+        );
+        drop(cmds);
+
+        let backend_multi = MockBackend {
+            adapters: vec![mock_adapter()],
+            fail_on_contains: None,
+            commands: RefCell::new(Vec::new()),
+        };
+        let multi_gw_snap = SnapshotRecord {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".into(),
+            adapter_name: "イーサネット".into(),
+            captured_at: "2026-12-07 09:30:00".into(),
+            v4_dhcp: false,
+            v4_addresses: vec![(
+                Ipv4Addr::new(192, 168, 10, 50),
+                Ipv4Addr::new(255, 255, 255, 0),
+            )],
+            v4_gateways: vec![
+                Ipv4Addr::new(192, 168, 10, 1),
+                Ipv4Addr::new(192, 168, 10, 2),
+            ],
+            v4_dns_auto: false,
+            v4_dns: vec![],
+            v6_router_discovery: Some(true),
+            v6_addresses: vec![],
+            v6_gateways: vec![],
+            v6_dns_auto: true,
+            v6_dns: vec![],
+        };
+        let report2 = restore_snapshot(&backend_multi, &multi_gw_snap, |_| {});
+        assert!(report2.success);
+        let cmds2 = backend_multi.commands.borrow();
+        assert!(cmds2.iter().any(|c| {
+            c.join(" ")
+                .contains("ipv4 add address name=12 gateway=192.168.10.2 gwmetric=2")
+        }));
     }
 }

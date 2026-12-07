@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -111,31 +110,39 @@ impl ProfileStore {
     pub fn parse_with_diagnostics(content: &str) -> (Self, Vec<String>) {
         let mut store = Self::default();
         let mut errors = Vec::new();
-        let mut current: Option<NetworkProfile> = None;
+        let mut current: Option<(NetworkProfile, Vec<String>)> = None;
 
-        let flush =
-            |cur: &mut Option<NetworkProfile>, store: &mut Self, errors: &mut Vec<String>| {
-                if let Some(p) = cur.take() {
-                    match validate_profile(&p) {
-                        Ok(()) => store.profiles.push(p),
-                        Err(e) => errors.push(format!("[profile.{}] {}", p.id, e.message)),
-                    }
+        let flush = |cur: &mut Option<(NetworkProfile, Vec<String>)>,
+                     store: &mut Self,
+                     errors: &mut Vec<String>| {
+            if let Some((p, parse_errs)) = cur.take() {
+                if !parse_errs.is_empty() {
+                    errors.extend(parse_errs);
+                    return;
                 }
-            };
+                match validate_profile(&p) {
+                    Ok(()) => store.profiles.push(p),
+                    Err(e) => errors.push(format!("[profile.{}] {}", p.id, e.message)),
+                }
+            }
+        };
 
         for entry in content.lines().filter_map(parse_ini_line) {
             match entry {
                 IniLine::Section(inner) => {
                     flush(&mut current, &mut store, &mut errors);
                     if let Some(id) = inner.strip_prefix("profile.") {
-                        current = Some(NetworkProfile {
-                            id: id.trim().to_string(),
-                            ..Default::default()
-                        });
+                        current = Some((
+                            NetworkProfile {
+                                id: id.trim().to_string(),
+                                ..Default::default()
+                            },
+                            Vec::new(),
+                        ));
                     }
                 }
                 IniLine::KeyValue { key, value: val } => {
-                    let Some(prof) = current.as_mut() else {
+                    let Some((prof, parse_errs)) = current.as_mut() else {
                         continue;
                     };
                     match key.as_str() {
@@ -146,36 +153,124 @@ impl ProfileStore {
                             }
                         }
                         "memo" => prof.memo = val.to_string(),
-                        "v4_ip_mode" => {
-                            if let Some(m) = Ipv4Mode::parse(val) {
-                                prof.ipv4.ip_mode = m;
-                            }
+                        "v4_ip_mode" => match Ipv4Mode::parse(val) {
+                            Some(m) => prof.ipv4.ip_mode = m,
+                            None => parse_errs.push(format!(
+                                "[profile.{}] v4_ip_mode の値 '{}' が不正です。",
+                                prof.id, val
+                            )),
+                        },
+                        "v4_addr" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v4_addr",
+                                &mut prof.ipv4.address,
+                                parse_errs,
+                            );
                         }
-                        "v4_addr" => prof.ipv4.address = val.parse::<Ipv4Addr>().ok(),
-                        "v4_mask" => prof.ipv4.subnet_mask = val.parse::<Ipv4Addr>().ok(),
-                        "v4_gw" => prof.ipv4.gateway = val.parse::<Ipv4Addr>().ok(),
-                        "v4_dns_mode" => {
-                            if let Some(m) = DnsMode::parse(val) {
-                                prof.ipv4.dns_mode = m;
-                            }
+                        "v4_mask" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v4_mask",
+                                &mut prof.ipv4.subnet_mask,
+                                parse_errs,
+                            );
                         }
-                        "v4_dns1" => prof.ipv4.primary_dns = val.parse::<Ipv4Addr>().ok(),
-                        "v4_dns2" => prof.ipv4.secondary_dns = val.parse::<Ipv4Addr>().ok(),
-                        "v6_ip_mode" => {
-                            if let Some(m) = Ipv6Mode::parse(val) {
-                                prof.ipv6.ip_mode = m;
-                            }
+                        "v4_gw" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v4_gw",
+                                &mut prof.ipv4.gateway,
+                                parse_errs,
+                            );
                         }
-                        "v6_addr" => prof.ipv6.address = val.parse::<Ipv6Addr>().ok(),
-                        "v6_prefix" => prof.ipv6.prefix_length = val.parse::<u8>().ok(),
-                        "v6_gw" => prof.ipv6.gateway = val.parse::<Ipv6Addr>().ok(),
-                        "v6_dns_mode" => {
-                            if let Some(m) = DnsMode::parse(val) {
-                                prof.ipv6.dns_mode = m;
-                            }
+                        "v4_dns_mode" => match DnsMode::parse(val) {
+                            Some(m) => prof.ipv4.dns_mode = m,
+                            None => parse_errs.push(format!(
+                                "[profile.{}] v4_dns_mode の値 '{}' が不正です。",
+                                prof.id, val
+                            )),
+                        },
+                        "v4_dns1" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v4_dns1",
+                                &mut prof.ipv4.primary_dns,
+                                parse_errs,
+                            );
                         }
-                        "v6_dns1" => prof.ipv6.primary_dns = val.parse::<Ipv6Addr>().ok(),
-                        "v6_dns2" => prof.ipv6.secondary_dns = val.parse::<Ipv6Addr>().ok(),
+                        "v4_dns2" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v4_dns2",
+                                &mut prof.ipv4.secondary_dns,
+                                parse_errs,
+                            );
+                        }
+                        "v6_ip_mode" => match Ipv6Mode::parse(val) {
+                            Some(m) => prof.ipv6.ip_mode = m,
+                            None => parse_errs.push(format!(
+                                "[profile.{}] v6_ip_mode の値 '{}' が不正です。",
+                                prof.id, val
+                            )),
+                        },
+                        "v6_addr" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v6_addr",
+                                &mut prof.ipv6.address,
+                                parse_errs,
+                            );
+                        }
+                        "v6_prefix" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v6_prefix",
+                                &mut prof.ipv6.prefix_length,
+                                parse_errs,
+                            );
+                        }
+                        "v6_gw" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v6_gw",
+                                &mut prof.ipv6.gateway,
+                                parse_errs,
+                            );
+                        }
+                        "v6_dns_mode" => match DnsMode::parse(val) {
+                            Some(m) => prof.ipv6.dns_mode = m,
+                            None => parse_errs.push(format!(
+                                "[profile.{}] v6_dns_mode の値 '{}' が不正です。",
+                                prof.id, val
+                            )),
+                        },
+                        "v6_dns1" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v6_dns1",
+                                &mut prof.ipv6.primary_dns,
+                                parse_errs,
+                            );
+                        }
+                        "v6_dns2" => {
+                            parse_optional_field(
+                                val,
+                                &prof.id,
+                                "v6_dns2",
+                                &mut prof.ipv6.secondary_dns,
+                                parse_errs,
+                            );
+                        }
                         _ => {}
                     }
                 }
@@ -249,6 +344,25 @@ impl ProfileStore {
     }
 }
 
+fn parse_optional_field<T: std::str::FromStr>(
+    val: &str,
+    profile_id: &str,
+    key: &str,
+    target: &mut Option<T>,
+    parse_errs: &mut Vec<String>,
+) {
+    if val.is_empty() {
+        *target = None;
+        return;
+    }
+    match val.parse::<T>() {
+        Ok(parsed) => *target = Some(parsed),
+        Err(_) => parse_errs.push(format!(
+            "[profile.{profile_id}] {key} の値 '{val}' が不正です。"
+        )),
+    }
+}
+
 /// 現在のアダプタ状態から新規プロファイルの初期値を作成する。
 pub fn profile_from_adapter(
     id: String,
@@ -256,9 +370,22 @@ pub fn profile_from_adapter(
     adapter: &crate::model::NetworkAdapterInfo,
 ) -> NetworkProfile {
     let ipv4 = if adapter.ipv4_dhcp_enabled {
+        let (dns_mode, d1, d2) = if adapter.ipv4_static_dns_configured == Some(true)
+            && !adapter.ipv4_dns_servers.is_empty()
+        {
+            (
+                DnsMode::Manual,
+                adapter.ipv4_dns_servers.first().copied(),
+                adapter.ipv4_dns_servers.get(1).copied(),
+            )
+        } else {
+            (DnsMode::Auto, None, None)
+        };
         Ipv4Profile {
             ip_mode: Ipv4Mode::Dhcp,
-            dns_mode: DnsMode::Auto,
+            dns_mode,
+            primary_dns: d1,
+            secondary_dns: d2,
             ..Default::default()
         }
     } else {
@@ -267,7 +394,9 @@ pub fn profile_from_adapter(
             .first()
             .map(|(ip, pref)| (Some(*ip), crate::validation::prefix_to_ipv4_mask(*pref)))
             .unwrap_or((None, None));
-        let (dns_mode, d1, d2) = if adapter.ipv4_dns_servers.is_empty() {
+        let (dns_mode, d1, d2) = if adapter.ipv4_static_dns_configured == Some(false)
+            || adapter.ipv4_dns_servers.is_empty()
+        {
             (DnsMode::Unchanged, None, None)
         } else {
             (
@@ -291,29 +420,55 @@ pub fn profile_from_adapter(
         }
     };
 
-    let ipv6 = if let Some((addr, pref)) = adapter.ipv6_addresses.first().copied() {
-        let (dns_mode, d1, d2) = if adapter.ipv6_dns_servers.is_empty() {
-            (DnsMode::Unchanged, None, None)
-        } else {
+    let (v6_dns_mode, v6_d1, v6_d2) = if adapter.ipv6_addresses.is_empty() {
+        if adapter.ipv6_static_dns_configured != Some(false) && !adapter.ipv6_dns_servers.is_empty()
+        {
             (
                 DnsMode::Manual,
                 adapter.ipv6_dns_servers.first().copied(),
                 adapter.ipv6_dns_servers.get(1).copied(),
             )
-        };
-        Ipv6Profile {
-            ip_mode: Ipv6Mode::Static,
-            address: Some(addr),
-            prefix_length: Some(pref),
-            gateway: adapter.ipv6_gateways.first().copied(),
-            dns_mode,
-            primary_dns: d1,
-            secondary_dns: d2,
+        } else {
+            (DnsMode::Unchanged, None, None)
+        }
+    } else if adapter.ipv6_static_dns_configured == Some(false) {
+        (DnsMode::Auto, None, None)
+    } else if !adapter.ipv6_dns_servers.is_empty() {
+        (
+            DnsMode::Manual,
+            adapter.ipv6_dns_servers.first().copied(),
+            adapter.ipv6_dns_servers.get(1).copied(),
+        )
+    } else {
+        (DnsMode::Unchanged, None, None)
+    };
+
+    let ipv6 = if let Some((addr, pref)) = adapter.ipv6_addresses.first().copied() {
+        if adapter.ipv6_has_manual_address {
+            Ipv6Profile {
+                ip_mode: Ipv6Mode::Static,
+                address: Some(addr),
+                prefix_length: Some(pref),
+                gateway: adapter.ipv6_gateways.first().copied(),
+                dns_mode: v6_dns_mode,
+                primary_dns: v6_d1,
+                secondary_dns: v6_d2,
+            }
+        } else {
+            Ipv6Profile {
+                ip_mode: Ipv6Mode::Auto,
+                dns_mode: v6_dns_mode,
+                primary_dns: v6_d1,
+                secondary_dns: v6_d2,
+                ..Default::default()
+            }
         }
     } else {
         Ipv6Profile {
             ip_mode: Ipv6Mode::Unchanged,
-            dns_mode: DnsMode::Unchanged,
+            dns_mode: v6_dns_mode,
+            primary_dns: v6_d1,
+            secondary_dns: v6_d2,
             ..Default::default()
         }
     };
@@ -331,6 +486,7 @@ pub fn profile_from_adapter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn sample_home_profile() -> NetworkProfile {
         NetworkProfile {
@@ -409,5 +565,120 @@ mod tests {
         let loaded = crate::config::AppConfig::load_from_path(&file);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_profile_from_adapter_ipv6_origin_and_dhcp_manual_dns() {
+        use crate::model::NetworkAdapterInfo;
+
+        let slaac_adapter = NetworkAdapterInfo {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".to_string(),
+            friendly_name: "Wi-Fi".to_string(),
+            ipv4_dhcp_enabled: true,
+            ipv4_dns_servers: vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)],
+            ipv4_static_dns_configured: Some(true),
+            ipv6_addresses: vec![("2001:db8::10".parse().unwrap(), 64)],
+            ipv6_has_manual_address: false,
+            ipv6_dns_servers: vec!["fe80::1".parse().unwrap()],
+            ipv6_static_dns_configured: Some(false),
+            ..Default::default()
+        };
+        let prof_slaac = profile_from_adapter("p1".into(), "SLAAC".into(), &slaac_adapter);
+        assert_eq!(prof_slaac.ipv4.ip_mode, Ipv4Mode::Dhcp);
+        assert_eq!(prof_slaac.ipv4.dns_mode, DnsMode::Manual);
+        assert_eq!(prof_slaac.ipv4.primary_dns, Some(Ipv4Addr::new(1, 1, 1, 1)));
+        assert_eq!(
+            prof_slaac.ipv4.secondary_dns,
+            Some(Ipv4Addr::new(8, 8, 8, 8))
+        );
+        assert_eq!(prof_slaac.ipv6.ip_mode, Ipv6Mode::Auto);
+        assert_eq!(prof_slaac.ipv6.address, None);
+        assert_eq!(prof_slaac.ipv6.prefix_length, None);
+        assert_eq!(prof_slaac.ipv6.dns_mode, DnsMode::Auto);
+
+        let manual_adapter = NetworkAdapterInfo {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".to_string(),
+            friendly_name: "LAN".to_string(),
+            ipv4_dhcp_enabled: true,
+            ipv4_dns_servers: vec![Ipv4Addr::new(192, 168, 1, 1)],
+            ipv4_static_dns_configured: Some(false),
+            ipv6_addresses: vec![("fd00::50".parse().unwrap(), 64)],
+            ipv6_has_manual_address: true,
+            ipv6_dns_servers: vec!["2606:4700:4700::1111".parse().unwrap()],
+            ipv6_static_dns_configured: Some(true),
+            ..Default::default()
+        };
+        let prof_manual = profile_from_adapter("p2".into(), "手動".into(), &manual_adapter);
+        assert_eq!(prof_manual.ipv4.dns_mode, DnsMode::Auto);
+        assert_eq!(prof_manual.ipv6.ip_mode, Ipv6Mode::Static);
+        assert_eq!(
+            prof_manual.ipv6.address,
+            Some("fd00::50".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(prof_manual.ipv6.prefix_length, Some(64));
+        assert_eq!(prof_manual.ipv6.dns_mode, DnsMode::Manual);
+
+        let empty_v6_auto_dns = NetworkAdapterInfo {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".to_string(),
+            friendly_name: "EmptyV6".to_string(),
+            ipv6_static_dns_configured: Some(false),
+            ..Default::default()
+        };
+        let prof_empty_v6 = profile_from_adapter("p3".into(), "空V6".into(), &empty_v6_auto_dns);
+        assert_eq!(prof_empty_v6.ipv6.ip_mode, Ipv6Mode::Unchanged);
+        assert_eq!(prof_empty_v6.ipv6.dns_mode, DnsMode::Unchanged);
+
+        let empty_v6_manual_dns = NetworkAdapterInfo {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".to_string(),
+            friendly_name: "EmptyV6ManualDns".to_string(),
+            ipv6_dns_servers: vec!["2606:4700:4700::1111".parse().unwrap()],
+            ipv6_static_dns_configured: Some(true),
+            ..Default::default()
+        };
+        let prof_empty_v6_dns =
+            profile_from_adapter("p4".into(), "手動DNSのみV6".into(), &empty_v6_manual_dns);
+        assert_eq!(prof_empty_v6_dns.ipv6.ip_mode, Ipv6Mode::Unchanged);
+        assert_eq!(prof_empty_v6_dns.ipv6.dns_mode, DnsMode::Manual);
+    }
+
+    #[test]
+    fn test_parse_with_diagnostics_bom_and_invalid_values_quarantined() {
+        let bom_ini =
+            "\u{FEFF}[profile.home]\r\nname=自宅\r\nv4_ip_mode=dhcp\r\nv4_dns_mode=auto\r\n";
+        let (store, errs) = ProfileStore::parse_with_diagnostics(bom_ini);
+        assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+        assert_eq!(store.profiles.len(), 1);
+        assert_eq!(store.profiles[0].id, "home");
+
+        let bad_ini = "\
+[profile.bad_ip]
+name=破損IP
+v4_ip_mode=static
+v4_addr=not-an-ip
+v4_mask=255.255.255.0
+
+[profile.bad_mode]
+name=未知モード
+v4_ip_mode=quantum
+
+[profile.good]
+name=正常
+v4_ip_mode=dhcp
+v4_dns_mode=auto
+";
+        let (store2, errs2) = ProfileStore::parse_with_diagnostics(bad_ini);
+        assert_eq!(store2.profiles.len(), 1);
+        assert_eq!(store2.profiles[0].id, "good");
+        assert_eq!(errs2.len(), 2);
+        assert!(
+            errs2
+                .iter()
+                .any(|e| e.contains("[profile.bad_ip]") && e.contains("v4_addr"))
+        );
+        assert!(
+            errs2
+                .iter()
+                .any(|e| e.contains("[profile.bad_mode]") && e.contains("v4_ip_mode"))
+        );
     }
 }

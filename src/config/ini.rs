@@ -8,7 +8,7 @@ pub(crate) enum IniLine<'a> {
 
 /// トリム・空行およびコメント行（`#`, `;`）スキップ・セクション判定・`key=val` 分割を行う。
 pub(crate) fn parse_ini_line(raw_line: &str) -> Option<IniLine<'_>> {
-    let line = raw_line.trim();
+    let line = raw_line.trim_start_matches('\u{FEFF}').trim();
     if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
         return None;
     }
@@ -71,6 +71,10 @@ mod tests {
         assert_eq!(parse_bool("TRUE"), Some(true));
         assert_eq!(parse_bool("0"), Some(false));
         assert_eq!(parse_bool("maybe"), None);
+        assert!(matches!(
+            parse_ini_line("\u{FEFF}[profile.bom]"),
+            Some(IniLine::Section("profile.bom"))
+        ));
         assert_eq!(sanitize_ini_value("a\r\nb\x07c"), "abc");
     }
 }

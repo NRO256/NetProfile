@@ -260,6 +260,31 @@ pub fn validate_ipv4_profile(v4: &Ipv4Profile) -> Result<(), ValidationError> {
             validate_ipv4_host_and_mask(ip, mask)?;
             if let Some(gw) = v4.gateway {
                 validate_ipv4_peer(gw, "v4_gw", "IPv4 デフォルトゲートウェイ")?;
+                if gw == ip {
+                    return Err(ValidationError::new(
+                        "v4_gw",
+                        "IPv4 デフォルトゲートウェイに自ホストと同じ IP アドレスは指定できません。",
+                    ));
+                }
+                let mask_u32 = u32::from(mask);
+                let gw_u32 = u32::from(gw);
+                let ip_u32 = u32::from(ip);
+                if (gw_u32 & mask_u32) == (ip_u32 & mask_u32) {
+                    let host_mask = !mask_u32;
+                    let gw_host = gw_u32 & host_mask;
+                    if gw_host == 0 {
+                        return Err(ValidationError::new(
+                            "v4_gw",
+                            "IPv4 デフォルトゲートウェイが同一サブネットのネットワークアドレスになっています。",
+                        ));
+                    }
+                    if gw_host == host_mask {
+                        return Err(ValidationError::new(
+                            "v4_gw",
+                            "IPv4 デフォルトゲートウェイが同一サブネットのブロードキャストアドレスになっています。",
+                        ));
+                    }
+                }
             }
             if v4.dns_mode == DnsMode::Auto {
                 return Err(ValidationError::new(
@@ -355,6 +380,11 @@ where
         }
     }
     Ok(())
+}
+
+/// プロファイルの全設定モード（IPv4/IPv6 の IP・DNS）が「変更しない」かどうかを返す。
+pub fn is_all_unchanged(profile: &NetworkProfile) -> bool {
+    profile.is_all_unchanged()
 }
 
 /// `NetworkProfile` 全体の入力妥当性を検証する。
@@ -585,5 +615,40 @@ mod tests {
             err.message,
             "IPv6 代替 DNS に優先 DNS と同じアドレスは指定できません。"
         );
+    }
+
+    #[test]
+    fn test_ipv4_gateway_host_network_broadcast_and_is_all_unchanged() {
+        let mut v4 = Ipv4Profile {
+            ip_mode: Ipv4Mode::Static,
+            address: Some(Ipv4Addr::new(192, 168, 1, 50)),
+            subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+            gateway: Some(Ipv4Addr::new(192, 168, 1, 50)),
+            dns_mode: DnsMode::Unchanged,
+            primary_dns: None,
+            secondary_dns: None,
+        };
+        assert_eq!(validate_ipv4_profile(&v4).unwrap_err().field, "v4_gw");
+
+        v4.gateway = Some(Ipv4Addr::new(192, 168, 1, 0));
+        assert_eq!(validate_ipv4_profile(&v4).unwrap_err().field, "v4_gw");
+
+        v4.gateway = Some(Ipv4Addr::new(192, 168, 1, 255));
+        assert_eq!(validate_ipv4_profile(&v4).unwrap_err().field, "v4_gw");
+
+        // 別サブネットのゲートウェイはネットワーク/ブロードキャスト一致を誤拒否しない
+        v4.gateway = Some(Ipv4Addr::new(10, 0, 0, 1));
+        assert!(validate_ipv4_profile(&v4).is_ok());
+
+        let mut prof = NetworkProfile::default();
+        assert!(is_all_unchanged(&prof));
+        assert!(prof.is_all_unchanged());
+
+        prof.ipv4.ip_mode = Ipv4Mode::Dhcp;
+        assert!(!is_all_unchanged(&prof));
+
+        prof.ipv4.ip_mode = Ipv4Mode::Unchanged;
+        prof.ipv6.dns_mode = DnsMode::Auto;
+        assert!(!prof.is_all_unchanged());
     }
 }

@@ -23,6 +23,7 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const ERROR_LOG_MAX_BYTES: u64 = 256 * 1024;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static CACHED_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -121,6 +122,40 @@ pub fn resolve_data_dir_cached() -> &'static Path {
         .as_path()
 }
 
+fn move_file_replace(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let src_w: Vec<u16> = src
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = dst
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: 両引数は NUL 終端済みの有効な UTF-16 パス。
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("ファイルの原子的置換に失敗しました: {err}"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst).map_err(|e| format!("ファイル置換に失敗しました: {e}"))?;
+    }
+    Ok(())
+}
+
 /// 一時ファイル作成 → `sync_all` → `MoveFileExW` でファイルを原子的に書き換える。
 pub fn atomic_write_file(dest: &Path, content: &[u8]) -> Result<(), String> {
     if has_reparse_point_in_ancestors(dest) {
@@ -165,50 +200,35 @@ pub fn atomic_write_file(dest: &Path, content: &[u8]) -> Result<(), String> {
         return Err(err);
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let src_w: Vec<u16> = tmp_path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let dst_w: Vec<u16> = dest
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: 両引数は NUL 終端済みの有効な UTF-16 パス。
-        let ok = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
-            let err = std::io::Error::last_os_error();
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("ファイルの原子的置換に失敗しました: {err}"));
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        fs::rename(&tmp_path, dest).map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            format!("ファイル置換に失敗しました: {e}")
-        })?;
+    if let Err(err) = move_file_replace(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
     Ok(())
 }
 
-/// エラーログをデータディレクトリへ追記する（リパースポイント非追従・キャッシュ済パス使用）。
+/// エラーログをデータディレクトリへ追記する（リパースポイント非追従・キャッシュ済パス使用・256KiBローテーション）。
 pub fn write_error_log(message: &str) {
     let dir = resolve_data_dir_cached();
+    write_error_log_to_dir(dir, message, ERROR_LOG_MAX_BYTES);
+}
+
+fn write_error_log_to_dir(dir: &Path, message: &str, max_bytes: u64) {
     let path = dir.join("netprofile_error.log");
     if has_reparse_point_in_ancestors(&path) {
         return;
+    }
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && meta.len() > max_bytes
+    {
+        let bak = dir.join("netprofile_error.log.bak");
+        if has_reparse_point_in_ancestors(&bak) {
+            return;
+        }
+        if move_file_replace(&path, &bak).is_err() {
+            return;
+        }
     }
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
@@ -218,6 +238,36 @@ pub fn write_error_log(message: &str) {
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     if let Ok(mut f) = opts.open(&path) {
-        let _ = writeln!(f, "{message}");
+        let ts = crate::net::applier::format_current_local_timestamp();
+        let _ = writeln!(f, "[{ts}] {message}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_write_error_log_adds_timestamp_and_rotates_to_bak() {
+        let dir = std::env::temp_dir().join(format!("netprofile_errlog_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        write_error_log_to_dir(&dir, "first error message", 32);
+        let log_path = dir.join("netprofile_error.log");
+        let content1 = fs::read_to_string(&log_path).unwrap();
+        assert!(content1.starts_with('['));
+        assert!(content1.contains("] first error message"));
+        assert!(!dir.join("netprofile_error.log.bak").exists());
+
+        // 32バイト超過後の追記で .bak へローテーションされること
+        write_error_log_to_dir(&dir, "second error message", 32);
+        let bak_content = fs::read_to_string(dir.join("netprofile_error.log.bak")).unwrap();
+        assert!(bak_content.contains("first error message"));
+        let content2 = fs::read_to_string(&log_path).unwrap();
+        assert!(content2.contains("second error message"));
+        assert!(!content2.contains("first error message"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

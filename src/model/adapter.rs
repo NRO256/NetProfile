@@ -23,6 +23,12 @@ pub struct NetworkAdapterInfo {
     pub ipv6_dns_servers: Vec<Ipv6Addr>,
     /// 未接続時レジストリフォールバック等で取得したかどうか。
     pub from_offline_store: bool,
+    /// レジストリ `Tcpip\...\NameServer` による静的 DNS 設定有無（`None`=未確認）。
+    pub ipv4_static_dns_configured: Option<bool>,
+    /// レジストリ `Tcpip6\...\NameServer` による静的 DNS 設定有無（`None`=未確認）。
+    pub ipv6_static_dns_configured: Option<bool>,
+    /// 非リンクローカル IPv6 アドレスに手動割当（`IpPrefixOriginManual` / `IpSuffixOriginManual`）が存在するか。
+    pub ipv6_has_manual_address: bool,
 }
 
 impl NetworkAdapterInfo {
@@ -133,4 +139,102 @@ pub struct SnapshotRecord {
     pub v6_gateways: Vec<Ipv6Addr>,
     pub v6_dns_auto: bool,
     pub v6_dns: Vec<Ipv6Addr>,
+}
+
+impl SnapshotRecord {
+    /// 復元確認ダイアログ向けの簡潔な要約文字列を返す。
+    pub fn format_summary(&self) -> String {
+        let v4_ip_part = if self.v4_dhcp {
+            "DHCP".to_string()
+        } else if self.v4_addresses.is_empty() {
+            "固定(アドレスなし)".to_string()
+        } else {
+            let (first_ip, first_mask) = self.v4_addresses[0];
+            let first_str = if let Some(prefix) = crate::validation::ipv4_mask_to_prefix(first_mask)
+            {
+                format!("{first_ip}/{prefix}")
+            } else {
+                first_ip.to_string()
+            };
+            if self.v4_addresses.len() == 1 {
+                first_str
+            } else {
+                format!("{first_str} (計{}件)", self.v4_addresses.len())
+            }
+        };
+        let v4_dns_part = if self.v4_dns_auto {
+            "DNS:自動".to_string()
+        } else if !self.v4_dns.is_empty() {
+            format!("DNS:{}", format_addr_list(&self.v4_dns))
+        } else {
+            "DNS:なし".to_string()
+        };
+
+        let v6_ip_part = if self.v6_router_discovery == Some(true)
+            || (self.v6_router_discovery.is_none() && self.v6_addresses.is_empty())
+        {
+            "自動".to_string()
+        } else if self.v6_addresses.is_empty() {
+            "固定(アドレスなし)".to_string()
+        } else {
+            let (first_ip, first_pref) = self.v6_addresses[0];
+            let first_str = format!("{first_ip}/{first_pref}");
+            if self.v6_addresses.len() == 1 {
+                first_str
+            } else {
+                format!("{first_str} (計{}件)", self.v6_addresses.len())
+            }
+        };
+        let v6_dns_part = if self.v6_dns_auto {
+            "DNS:自動".to_string()
+        } else if !self.v6_dns.is_empty() {
+            format!("DNS:{}", format_addr_list(&self.v6_dns))
+        } else {
+            "DNS:なし".to_string()
+        };
+
+        format!("IPv4: {v4_ip_part} / {v4_dns_part}\nIPv6: {v6_ip_part} / {v6_dns_part}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_snapshot_record_format_summary() {
+        let dhcp_snap = SnapshotRecord {
+            v4_dhcp: true,
+            v4_dns_auto: true,
+            v6_router_discovery: Some(true),
+            v6_dns_auto: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dhcp_snap.format_summary(),
+            "IPv4: DHCP / DNS:自動\nIPv6: 自動 / DNS:自動"
+        );
+
+        let static_snap = SnapshotRecord {
+            v4_dhcp: false,
+            v4_addresses: vec![
+                (
+                    Ipv4Addr::new(192, 168, 1, 50),
+                    Ipv4Addr::new(255, 255, 255, 0),
+                ),
+                (Ipv4Addr::new(10, 0, 0, 10), Ipv4Addr::new(255, 255, 0, 0)),
+            ],
+            v4_dns_auto: false,
+            v4_dns: vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)],
+            v6_router_discovery: Some(false),
+            v6_addresses: vec![("fd00::50".parse().unwrap(), 64)],
+            v6_dns_auto: false,
+            v6_dns: vec!["2606:4700:4700::1111".parse().unwrap()],
+            ..Default::default()
+        };
+        assert_eq!(
+            static_snap.format_summary(),
+            "IPv4: 192.168.1.50/24 (計2件) / DNS:1.1.1.1, 8.8.8.8\nIPv6: fd00::50/64 / DNS:2606:4700:4700::1111"
+        );
+    }
 }

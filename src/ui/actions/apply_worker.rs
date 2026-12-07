@@ -313,6 +313,9 @@ mod tests {
             ipv6_gateways: vec![],
             ipv6_dns_servers: vec![],
             from_offline_store: false,
+            ipv4_static_dns_configured: None,
+            ipv6_static_dns_configured: None,
+            ipv6_has_manual_address: false,
         }
     }
 

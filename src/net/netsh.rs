@@ -243,6 +243,18 @@ pub fn args_v4_add_address(if_index: u32, ip: Ipv4Addr, mask: Ipv4Addr) -> Vec<S
     ]
 }
 
+pub fn args_v4_add_gateway(if_index: u32, gateway: Ipv4Addr, gwmetric: u32) -> Vec<String> {
+    vec![
+        "interface".into(),
+        "ipv4".into(),
+        "add".into(),
+        "address".into(),
+        format!("name={if_index}"),
+        format!("gateway={gateway}"),
+        format!("gwmetric={gwmetric}"),
+    ]
+}
+
 pub fn args_v4_dns_auto(if_index: u32) -> Vec<String> {
     vec![
         "interface".into(),

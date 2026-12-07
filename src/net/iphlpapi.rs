@@ -28,6 +28,8 @@ const IF_TYPE_TUNNEL: u32 = 131;
 
 const IF_OPER_STATUS_UP: u32 = 1;
 const IP_ADAPTER_DHCP_ENABLED: u32 = 0x0000_0004;
+const IP_PREFIX_ORIGIN_MANUAL: i32 = 1;
+const IP_SUFFIX_ORIGIN_MANUAL: i32 = 1;
 
 #[repr(C)]
 struct SOCKADDR {
@@ -225,6 +227,7 @@ struct UnicastAddresses {
     ipv4: Vec<(Ipv4Addr, u8)>,
     ipv6: Vec<(Ipv6Addr, u8)>,
     ipv6_link_local: Vec<Ipv6Addr>,
+    ipv6_has_manual_address: bool,
 }
 
 #[cfg(windows)]
@@ -233,6 +236,7 @@ fn collect_unicast_addresses(first: *mut IP_ADAPTER_UNICAST_ADDRESS_LH) -> Unica
         ipv4: Vec::new(),
         ipv6: Vec::new(),
         ipv6_link_local: Vec::new(),
+        ipv6_has_manual_address: false,
     };
     let mut u_ptr = first;
     while !u_ptr.is_null() {
@@ -247,6 +251,11 @@ fn collect_unicast_addresses(first: *mut IP_ADAPTER_UNICAST_ADDRESS_LH) -> Unica
                     if is_ipv6_link_local(v6) {
                         out.ipv6_link_local.push(v6);
                     } else {
+                        if u_node.prefix_origin == IP_PREFIX_ORIGIN_MANUAL
+                            || u_node.suffix_origin == IP_SUFFIX_ORIGIN_MANUAL
+                        {
+                            out.ipv6_has_manual_address = true;
+                        }
                         out.ipv6.push((v6, u_node.on_link_prefix_length));
                     }
                 }
@@ -323,6 +332,9 @@ fn parse_adapter_node(node: &IP_ADAPTER_ADDRESSES_LH) -> NetworkAdapterInfo {
         ipv6_gateways,
         ipv6_dns_servers,
         from_offline_store: false,
+        ipv4_static_dns_configured: None,
+        ipv6_static_dns_configured: None,
+        ipv6_has_manual_address: unicast.ipv6_has_manual_address,
     }
 }
 
@@ -395,6 +407,8 @@ mod tests {
 
         assert_eq!(offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, next), 8);
         assert_eq!(offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, address), 16);
+        assert_eq!(offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, prefix_origin), 32);
+        assert_eq!(offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, suffix_origin), 36);
         assert_eq!(
             offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, on_link_prefix_length),
             56
