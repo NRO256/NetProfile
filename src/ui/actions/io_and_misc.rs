@@ -13,6 +13,8 @@ use super::super::state::{PendingModal, show_pending_modal, with_state, with_sta
 use super::adapter::{rebuild_profile_list, refresh_adapters};
 
 const MAX_IMPORT_INI_BYTES: u64 = 1024 * 1024;
+const PORTAL_URL: &str = "https://nro256.github.io/portal/";
+const RELEASE_URL: &str = "https://github.com/NRO256/NetProfile/releases";
 
 pub fn action_import_profiles() {
     let hwnd = match with_state(|s| if s.is_busy { None } else { Some(s.hwnd_main) }).flatten() {
@@ -82,15 +84,20 @@ pub fn action_import_profiles() {
                 errs.join("\r\n")
             ));
         }
-        if let Err(e) = save_res {
+        if let Err(ref e) = save_res {
             msg.push_str(&format!("\r\n保存エラー: {e}"));
         }
         s.set_status(&format!("{added} 件をインポートしました。"), true);
+        let has_warning = !errs.is_empty() || save_res.is_err();
         Some(PendingModal::Message {
             hwnd: s.hwnd_main,
             title: "インポート結果".into(),
             body: msg,
-            flags: MB_ICONINFORMATION,
+            flags: if has_warning {
+                MB_ICONWARNING
+            } else {
+                MB_ICONINFORMATION
+            },
         })
     })
     .flatten();
@@ -112,6 +119,15 @@ pub fn action_export_profiles() {
     let Some((hwnd, data, count)) = prep else {
         return;
     };
+    if count == 0 {
+        show_message_box(
+            hwnd,
+            "エクスポート",
+            "エクスポートするプロファイルがありません。",
+            MB_ICONINFORMATION,
+        );
+        return;
+    }
     let Some(path) = browse_save_ini_file(
         hwnd,
         "プロファイル INI のエクスポート",
@@ -192,6 +208,9 @@ pub fn action_toggle_show_all_adapters() {
 
 pub fn action_toggle_sound() {
     with_state_mut(|s| {
+        if s.is_busy {
+            return;
+        }
         s.config.sound_enabled = !s.config.sound_enabled;
         set_sound_enabled(s.config.sound_enabled);
         s.save_config_silently();
@@ -207,6 +226,9 @@ pub fn action_toggle_sound() {
 
 pub fn action_toggle_confirm() {
     with_state_mut(|s| {
+        if s.is_busy {
+            return;
+        }
         s.config.confirm_before_apply = !s.config.confirm_before_apply;
         s.save_config_silently();
         let st = if s.config.confirm_before_apply {
@@ -217,6 +239,20 @@ pub fn action_toggle_confirm() {
         s.set_status(&format!("適用前確認ダイアログを{st}にしました。"), true);
         s.sync_controls_and_menu();
     });
+}
+
+pub fn action_open_portal() {
+    let hwnd = with_state(|s| if s.is_busy { None } else { Some(s.hwnd_main) }).flatten();
+    if let Some(h) = hwnd {
+        open_with_shell(h, PORTAL_URL);
+    }
+}
+
+pub fn action_open_releases() {
+    let hwnd = with_state(|s| if s.is_busy { None } else { Some(s.hwnd_main) }).flatten();
+    if let Some(h) = hwnd {
+        open_with_shell(h, RELEASE_URL);
+    }
 }
 
 pub fn action_open_data_dir() {

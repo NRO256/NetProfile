@@ -56,9 +56,17 @@ pub fn is_high_contrast() -> bool {
     ok != 0 && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
 }
 
-/// ハイコントラスト無効時に Explorer テーマをコントロールへ適用する。
+/// ハイコントラスト有効時はテーマを解除し、無効時は Explorer テーマをコントロールへ適用する。
 pub fn apply_explorer_theme(hwnd: HWND) {
-    if hwnd == 0 || is_high_contrast() {
+    if hwnd == 0 {
+        return;
+    }
+    if is_high_contrast() {
+        let empty = to_wide("");
+        // SAFETY: ハイコントラスト時はテーマを明示解除して OS 配色に従わせる。
+        unsafe {
+            let _ = SetWindowTheme(hwnd, empty.as_ptr(), empty.as_ptr());
+        }
         return;
     }
     let theme = to_wide("Explorer");

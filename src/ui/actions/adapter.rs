@@ -44,7 +44,14 @@ fn refresh_adapters_with_options(announce: bool, update_status: bool) {
             state.adapters = adapters;
             rebuild_adapter_combo(state, prev_guid.as_deref());
             refresh_current_adapter_view_with_status(state, announce, update_status);
-            rebuild_profile_list(state, state.selected_profile_index());
+            let select_idx = state.selected_profile_index().or({
+                if state.store.profiles.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                }
+            });
+            rebuild_profile_list(state, select_idx);
             state.sync_controls_and_menu();
             None
         }

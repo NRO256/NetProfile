@@ -159,8 +159,14 @@ pub fn action_restore_last_snapshot() {
         return;
     };
 
+    let captured = if snap.captured_at.trim().is_empty() {
+        "不明"
+    } else {
+        snap.captured_at.as_str()
+    };
+    let summary_crlf = snap.format_summary().replace('\n', "\r\n");
     let body = format!(
-        "直前のネットワーク状態へ復元しますか？\r\n\r\n対象アダプタ: {} ({})\r\n※管理者権限の確認（UAC）が表示されます。",
+        "直前のネットワーク状態へ復元しますか？\r\n\r\n対象アダプタ: {} ({})\r\n取得日時: {captured}\r\n{summary_crlf}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
         snap.adapter_name, snap.adapter_guid
     );
     if !ask_confirm_default_no(hwnd, "直前の状態へ戻す確認", &body) {

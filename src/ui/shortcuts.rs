@@ -4,8 +4,8 @@
 
 use super::actions;
 use super::ffi::{
-    GetFocus, GetKeyState, MSG, VK_CONTROL, VK_DELETE, VK_DOWN, VK_F2, VK_F5, VK_MENU, VK_RETURN,
-    VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SYSKEYDOWN,
+    EM_SETSEL, GetFocus, GetKeyState, MSG, SendMessageW, VK_CONTROL, VK_DELETE, VK_DOWN, VK_F2,
+    VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 use super::state::with_state;
 
@@ -14,8 +14,9 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
         return false;
     }
 
-    let (is_busy, list_hwnd) =
-        with_state(|s| (s.is_busy, s.hwnd_list_profiles)).unwrap_or((true, 0));
+    let (is_busy, list_hwnd, edit_hwnd) =
+        with_state(|s| (s.is_busy, s.hwnd_list_profiles, s.hwnd_edit_current))
+            .unwrap_or((true, 0, 0));
     if is_busy {
         return false;
     }
@@ -30,6 +31,7 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
         )
     };
     let on_list = focus == list_hwnd && list_hwnd != 0;
+    let on_edit = focus == edit_hwnd && edit_hwnd != 0;
 
     // AltGr (Ctrl+Alt) 誤爆防止
     if ctrl && alt {
@@ -37,6 +39,14 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
     }
 
     match msg.wparam {
+        0x41 if on_edit && ctrl && !alt && !shift => {
+            // Ctrl+A: 現在設定 EDIT の全選択
+            // SAFETY: 有効な EDIT ハンドルへの EM_SETSEL 送信。
+            unsafe {
+                SendMessageW(edit_hwnd, EM_SETSEL, 0, -1);
+            }
+            true
+        }
         VK_F5 if !ctrl && !alt && !shift => {
             actions::refresh_adapters(true);
             true

@@ -6,7 +6,7 @@ use std::ffi::c_void;
 
 use super::structs::{
     INITCOMMONCONTROLSEX, LOGFONTW, MONITORINFO, MSG, OPENFILENAMEW, RECT, SHELLEXECUTEINFOW, SIZE,
-    WNDCLASSEXW,
+    WINDOWPLACEMENT, WNDCLASSEXW,
 };
 use super::types::{
     ATOM, BOOL, COLORREF, DWORD, HANDLE, HBRUSH, HCURSOR, HDC, HFONT, HGDIOBJ, HGLOBAL, HICON,
@@ -27,7 +27,11 @@ unsafe extern "system" {
     pub fn GlobalLock(h_mem: HGLOBAL) -> *mut c_void;
     pub fn GlobalUnlock(h_mem: HGLOBAL) -> BOOL;
     pub fn GlobalFree(h_mem: HGLOBAL) -> HGLOBAL;
-    pub fn Beep(dw_freq: DWORD, dw_duration: DWORD) -> BOOL;
+    pub fn CreateMutexW(
+        lp_mutex_attributes: *mut c_void,
+        b_initial_owner: BOOL,
+        lp_name: *const u16,
+    ) -> HANDLE;
     pub fn WaitForSingleObject(h_handle: HANDLE, dw_milliseconds: DWORD) -> DWORD;
     pub fn GetProcessId(process: HANDLE) -> DWORD;
     pub fn GetExitCodeProcess(h_process: HANDLE, lp_exit_code: *mut DWORD) -> BOOL;
@@ -92,6 +96,9 @@ unsafe extern "system" {
     ) -> BOOL;
     pub fn GetClientRect(h_wnd: HWND, lp_rect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(h_wnd: HWND, lp_rect: *mut RECT) -> BOOL;
+    pub fn GetWindowPlacement(h_wnd: HWND, lpwndpl: *mut WINDOWPLACEMENT) -> BOOL;
+    pub fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
+    pub fn IsIconic(h_wnd: HWND) -> BOOL;
     pub fn EnableWindow(h_wnd: HWND, b_enable: BOOL) -> BOOL;
     pub fn IsWindow(h_wnd: HWND) -> BOOL;
     pub fn SetFocus(h_wnd: HWND) -> HWND;
@@ -104,7 +111,6 @@ unsafe extern "system" {
         lp_caption: *const u16,
         u_type: UINT,
     ) -> i32;
-    pub fn MessageBeep(u_type: UINT) -> BOOL;
     pub fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> HCURSOR;
     pub fn LoadIconW(h_instance: HINSTANCE, lp_icon_name: *const u16) -> HICON;
     pub fn CreateMenu() -> HMENU;
@@ -214,4 +220,9 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub fn GetOpenFileNameW(arg1: *mut OPENFILENAMEW) -> BOOL;
     pub fn GetSaveFileNameW(arg1: *mut OPENFILENAMEW) -> BOOL;
+}
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    pub fn PlaySoundW(psz_sound: *const u16, hmod: HINSTANCE, fdw_sound: DWORD) -> BOOL;
 }

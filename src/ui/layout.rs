@@ -32,8 +32,40 @@ pub fn distribute_button_widths(required: &[i32], total_avail: i32, gap: i32) ->
         .collect()
 }
 
+/// ステータスバー右ペインの幅を実測テキスト幅から更新する。
+pub fn update_statusbar_parts(state: &AppState) {
+    if state.hwnd_main == 0 || state.hwnd_status == 0 {
+        return;
+    }
+    let mut rc = RECT::default();
+    // SAFETY: クライアント矩形取得。
+    unsafe {
+        if GetClientRect(state.hwnd_main, &raw mut rc) == 0 {
+            return;
+        }
+    }
+    let cw = rc.right - rc.left;
+    if cw <= 0 {
+        return;
+    }
+    let dpi = state.dpi;
+    let s = |v: i32| scale_dpi(v, dpi);
+    let right_text = state.format_status_right_text();
+    let measured = measure_text_width(state.hwnd_main, state.hfont, &right_text) + s(28);
+    let max_right = (cw - s(140)).max(s(220));
+    let right_w = measured
+        .max(s(220))
+        .min((cw / 2).max(s(220)))
+        .min(max_right);
+    let parts = [(cw - right_w).max(s(140)), -1];
+    // SAFETY: ステータスバー 2 ペイン幅設定。
+    unsafe {
+        SendMessageW(state.hwnd_status, SB_SETPARTS, 2, parts.as_ptr() as isize);
+    }
+}
+
 /// クライアント領域サイズと DPI に応じて全子コントロールを再配置する。
-pub fn relayout(state: &AppState) {
+pub fn relayout(state: &mut AppState) {
     let mut rc = RECT::default();
     // SAFETY: クライアント矩形取得。
     unsafe {
@@ -51,10 +83,12 @@ pub fn relayout(state: &AppState) {
     let s = |v: i32| scale_dpi(v, dpi);
     let m = s(10);
     let gap = s(8);
+    let lbl_gap = s(2);
+    let lbl_h = s(20);
     let row_h = s(28);
     let btn_h = s(30);
     let status_h = s(24);
-    let cur_info_h = s(122);
+    let cur_info_h = s(114);
 
     // 1. アダプタ選択行
     let lbl_w = s(172);
@@ -80,24 +114,33 @@ pub fn relayout(state: &AppState) {
             1,
         );
 
-        // 2. 現在のネットワーク設定パネル（読み取り専用 EDIT）
-        let cur_y = m + row_h + gap;
+        // 2. 現在のネットワーク設定パネル（見出し + 読み取り専用 EDIT）
+        let cur_lbl_y = m + row_h + gap;
+        MoveWindow(state.hwnd_lbl_current, m, cur_lbl_y, cw - m * 2, lbl_h, 1);
+        let cur_y = cur_lbl_y + lbl_h + lbl_gap;
         MoveWindow(state.hwnd_edit_current, m, cur_y, cw - m * 2, cur_info_h, 1);
 
-        // 3. プロファイル一覧 ListView
-        let list_y = cur_y + cur_info_h + gap;
+        // 3. プロファイル一覧 ListView（見出し + ListView）
+        let list_lbl_y = cur_y + cur_info_h + gap;
+        MoveWindow(state.hwnd_lbl_profiles, m, list_lbl_y, cw - m * 2, lbl_h, 1);
+        let list_y = list_lbl_y + lbl_h + lbl_gap;
         let btn_y = ch - status_h - m - btn_h;
         let list_h = (btn_y - gap - list_y).max(s(120));
-        MoveWindow(state.hwnd_list_profiles, m, list_y, cw - m * 2, list_h, 1);
+        let list_w = cw - m * 2;
+        MoveWindow(state.hwnd_list_profiles, m, list_y, list_w, list_h, 1);
 
-        let col_widths = compute_listview_column_widths(cw - m * 2, dpi);
-        for (idx, w) in col_widths.iter().enumerate() {
-            SendMessageW(
-                state.hwnd_list_profiles,
-                LVM_SETCOLUMNWIDTH,
-                idx,
-                *w as isize,
-            );
+        // ウィンドウ幅や DPI が変化したときのみ自動列幅を再配分し、手動調整幅を保護する
+        if state.last_listview_auto_width != list_w {
+            state.last_listview_auto_width = list_w;
+            let col_widths = compute_listview_column_widths(list_w, dpi);
+            for (idx, w) in col_widths.iter().enumerate() {
+                SendMessageW(
+                    state.hwnd_list_profiles,
+                    LVM_SETCOLUMNWIDTH,
+                    idx,
+                    *w as isize,
+                );
+            }
         }
 
         // 4. 下部アクションボタン行（実測文字幅ベース配分）
@@ -122,12 +165,10 @@ pub fn relayout(state: &AppState) {
             bx += *bw + gap;
         }
 
-        // 5. ステータスバー（2ペイン）
+        // 5. ステータスバー（2ペイン実測幅対応）
         MoveWindow(state.hwnd_status, 0, ch - status_h, cw, status_h, 1);
-        let right_w = s(240);
-        let parts = [(cw - right_w).max(s(160)), -1];
-        SendMessageW(state.hwnd_status, SB_SETPARTS, 2, parts.as_ptr() as isize);
     }
+    update_statusbar_parts(state);
 }
 
 #[cfg(test)]

@@ -16,8 +16,9 @@ pub use apply_worker::{
 };
 pub use io_and_misc::{
     action_copy_current_adapter, action_export_profiles, action_import_profiles,
-    action_open_data_dir, action_show_about, action_show_shortcuts, action_toggle_confirm,
-    action_toggle_show_all_adapters, action_toggle_sound,
+    action_open_data_dir, action_open_portal, action_open_releases, action_show_about,
+    action_show_shortcuts, action_toggle_confirm, action_toggle_show_all_adapters,
+    action_toggle_sound,
 };
 pub use profile_crud::{
     action_delete_profile, action_duplicate_profile, action_edit_profile, action_move_profile,

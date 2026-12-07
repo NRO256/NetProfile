@@ -9,6 +9,15 @@ use super::super::helpers::ask_confirm_default_no;
 use super::super::state::{AppState, PendingModal, show_pending_modal, with_state, with_state_mut};
 use super::adapter::rebuild_profile_list;
 
+const DUPLICATE_SUFFIX: &str = " (コピー)";
+
+fn format_duplicated_name(base: &str) -> String {
+    let suffix_len = DUPLICATE_SUFFIX.chars().count();
+    let max_base = 64usize.saturating_sub(suffix_len);
+    let trimmed_base: String = base.chars().take(max_base).collect();
+    format!("{}{DUPLICATE_SUFFIX}", trimmed_base.trim_end())
+}
+
 fn persist_profiles_and_refresh(
     s: &mut AppState,
     select_idx: Option<usize>,
@@ -150,10 +159,7 @@ pub fn action_duplicate_profile() {
         let idx = s.selected_profile_index()?;
         let mut copy = s.store.profiles[idx].clone();
         copy.id = s.store.generate_unique_id("copy");
-        copy.name = format!("{} (コピー)", copy.name);
-        if copy.name.chars().count() > 64 {
-            copy.name = copy.name.chars().take(64).collect();
-        }
+        copy.name = format_duplicated_name(&copy.name);
         let insert_idx = idx + 1;
         let name = copy.name.clone();
         s.store.profiles.insert(insert_idx, copy);
@@ -239,5 +245,25 @@ pub fn action_delete_profile() {
 
     if let Some(m) = modal {
         show_pending_modal(m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_duplicated_name_preserves_suffix_within_64_chars() {
+        assert_eq!(format_duplicated_name("自宅"), "自宅 (コピー)");
+
+        let long_jp = "あ".repeat(64);
+        let dup_jp = format_duplicated_name(&long_jp);
+        assert_eq!(dup_jp.chars().count(), 64);
+        assert!(dup_jp.ends_with(" (コピー)"));
+
+        let long_ascii = "Profile_".repeat(10);
+        let dup_ascii = format_duplicated_name(&long_ascii);
+        assert!(dup_ascii.chars().count() <= 64);
+        assert!(dup_ascii.ends_with(" (コピー)"));
     }
 }

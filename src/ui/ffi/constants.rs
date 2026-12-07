@@ -50,6 +50,8 @@ pub const WM_DESTROY: UINT = 0x0002;
 pub const WM_SIZE: UINT = 0x0005;
 pub const WM_SETREDRAW: UINT = 0x000B;
 pub const WM_CLOSE: UINT = 0x0010;
+pub const WM_SYSCOLORCHANGE: UINT = 0x0015;
+pub const WM_SETTINGCHANGE: UINT = 0x001A;
 pub const WM_GETMINMAXINFO: UINT = 0x0024;
 pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_NOTIFY: UINT = 0x004E;
@@ -145,6 +147,7 @@ pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNORMAL: i32 = 1;
 pub const SW_SHOWMAXIMIZED: i32 = 3;
 pub const SW_SHOW: i32 = 5;
+pub const SW_RESTORE: i32 = 9;
 pub const SWP_NOZORDER: UINT = 0x0004;
 pub const SWP_NOACTIVATE: UINT = 0x0010;
 
@@ -175,7 +178,14 @@ pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 pub const SEE_MASK_NOCLOSEPROCESS: DWORD = 0x0000_0040;
 pub const WAIT_OBJECT_0: DWORD = 0;
 pub const WAIT_TIMEOUT: DWORD = 0x0000_0102;
+pub const ERROR_ALREADY_EXISTS: DWORD = 183;
 pub const ERROR_CANCELLED: DWORD = 1223;
+
+#[allow(dead_code)]
+pub const SND_SYNC: DWORD = 0x0000_0000;
+pub const SND_ASYNC: DWORD = 0x0000_0001;
+pub const SND_NODEFAULT: DWORD = 0x0000_0002;
+pub const SND_MEMORY: DWORD = 0x0000_0004;
 
 pub const OFN_OVERWRITEPROMPT: DWORD = 0x0000_0002;
 pub const OFN_NOCHANGEDIR: DWORD = 0x0000_0008;

@@ -8,24 +8,26 @@ use super::controls::{
     IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER, IDC_LIST_PROFILES,
     IDM_EDIT_DELETE, IDM_EDIT_DUPLICATE, IDM_EDIT_EDIT, IDM_EDIT_FROM_CURRENT, IDM_EDIT_MOVE_DOWN,
     IDM_EDIT_MOVE_UP, IDM_EDIT_NEW, IDM_FILE_APPLY, IDM_FILE_EXIT, IDM_FILE_EXPORT,
-    IDM_FILE_IMPORT, IDM_FILE_RESTORE, IDM_HELP_ABOUT, IDM_HELP_SHORTCUTS, IDM_NET_COPY_CURRENT,
-    IDM_NET_REFRESH, IDM_NET_SHOW_ALL, IDM_TOOL_CONFIRM, IDM_TOOL_OPEN_DIR, IDM_TOOL_SOUND,
-    build_context_menu,
+    IDM_FILE_IMPORT, IDM_FILE_RESTORE, IDM_HELP_ABOUT, IDM_HELP_PORTAL, IDM_HELP_RELEASE,
+    IDM_HELP_SHORTCUTS, IDM_NET_COPY_CURRENT, IDM_NET_REFRESH, IDM_NET_SHOW_ALL, IDM_TOOL_CONFIRM,
+    IDM_TOOL_OPEN_DIR, IDM_TOOL_SOUND, build_context_menu,
 };
 use super::ffi::{
     BN_CLICKED, CBN_SELCHANGE, COLOR_BTNFACE, COLOR_WINDOWTEXT, DefWindowProcW, DeleteObject,
     DestroyMenu, DestroyWindow, GetCursorPos, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
-    GetWindowRect, HWND, IsZoomed, LPARAM, LRESULT, LVIF_STATE, LVIS_SELECTED, LVN_ITEMCHANGED,
-    MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    NM_DBLCLK, NMHDR, NMLISTVIEW, POINT, PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetBkMode, SetTextColor, SetWindowPos, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_GETMINMAXINFO, WM_NOTIFY, WM_SIZE, WPARAM,
+    GetWindowPlacement, GetWindowRect, HWND, InvalidateRect, IsZoomed, LPARAM, LRESULT, LVIF_STATE,
+    LVIS_SELECTED, LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromWindow, NM_DBLCLK, NMHDR, NMLISTVIEW, POINT, PostQuitMessage, RECT,
+    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetBkMode, SetTextColor,
+    SetWindowPos, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
+    WINDOWPLACEMENT, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND,
+    WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NOTIFY,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WPARAM,
 };
 use super::helpers::{scale_dpi, show_message_box};
 use super::layout::relayout;
 use super::state::{take_app_state, with_state, with_state_mut};
+use super::theme::apply_explorer_theme;
 
 pub unsafe extern "system" fn main_wnd_proc(
     hwnd: HWND,
@@ -62,12 +64,16 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_SIZE => {
             if wparam != SIZE_MINIMIZED {
-                with_state(relayout);
+                with_state_mut(relayout);
             }
             return 0;
         }
         WM_DPICHANGED => {
             on_dpi_changed(hwnd, wparam, lparam);
+            return 0;
+        }
+        WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+            on_theme_or_setting_changed(hwnd);
             return 0;
         }
         WM_COMMAND => {
@@ -147,7 +153,19 @@ fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             );
         }
     }
-    with_state(relayout);
+    with_state_mut(relayout);
+}
+
+fn on_theme_or_setting_changed(hwnd: HWND) {
+    with_state_mut(|s| {
+        apply_explorer_theme(s.hwnd_list_profiles);
+        s.refresh_ui_font();
+        relayout(s);
+    });
+    // SAFETY: システム色・テーマ変更後にウィンドウ全体を再描画する。
+    unsafe {
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+    }
 }
 
 fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
@@ -205,13 +223,14 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
             s.hwnd_main,
             s.hwnd_list_profiles,
             sel.is_some(),
+            s.selected_adapter().is_some(),
             sel.is_some_and(|i| i > 0),
             sel.is_some_and(|i| i + 1 < s.store.profiles.len()),
         ))
     })
     .flatten();
 
-    let Some((main_hwnd, list_hwnd, has_sel, can_up, can_down)) = info else {
+    let Some((main_hwnd, list_hwnd, has_sel, has_adapter, can_up, can_down)) = info else {
         return false;
     };
 
@@ -238,7 +257,7 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
             }
         }
     }
-    let popup = build_context_menu(has_sel, can_up, can_down);
+    let popup = build_context_menu(has_sel, has_adapter, can_up, can_down);
     // SAFETY: ポップアップメニューを表示し直後に確実に破棄する。
     unsafe {
         TrackPopupMenu(
@@ -267,15 +286,18 @@ fn on_close(hwnd: HWND) {
         return;
     }
     with_state_mut(|s| {
-        // SAFETY: ウィンドウ位置・最大化状態を保存。
+        // SAFETY: 最小化時にも通常サイズを失わないよう GetWindowPlacement の rc_normal_position を保存する。
         unsafe {
             s.config.window_maximized = IsZoomed(hwnd) != 0;
-            if !s.config.window_maximized {
-                let mut rc = RECT::default();
-                if GetWindowRect(hwnd, &raw mut rc) != 0 {
-                    s.config.window_width = rc.right - rc.left;
-                    s.config.window_height = rc.bottom - rc.top;
-                }
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(hwnd, &raw mut wp) != 0 {
+                let normal_w = (wp.rc_normal_position.right - wp.rc_normal_position.left).max(780);
+                let normal_h = (wp.rc_normal_position.bottom - wp.rc_normal_position.top).max(540);
+                s.config.window_width = normal_w;
+                s.config.window_height = normal_h;
             }
         }
         s.save_config_silently();
@@ -326,6 +348,8 @@ fn dispatch_command(hwnd: HWND, id: usize) {
         IDM_TOOL_SOUND => actions::action_toggle_sound(),
         IDM_TOOL_CONFIRM => actions::action_toggle_confirm(),
         IDM_TOOL_OPEN_DIR => actions::action_open_data_dir(),
+        IDM_HELP_PORTAL => actions::action_open_portal(),
+        IDM_HELP_RELEASE => actions::action_open_releases(),
         IDM_HELP_SHORTCUTS => actions::action_show_shortcuts(),
         IDM_HELP_ABOUT => actions::action_show_about(),
         _ => {}

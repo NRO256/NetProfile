@@ -79,6 +79,17 @@ pub struct MONITORINFO {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct WINDOWPLACEMENT {
+    pub length: UINT,
+    pub flags: UINT,
+    pub show_cmd: UINT,
+    pub pt_min_position: POINT,
+    pub pt_max_position: POINT,
+    pub rc_normal_position: RECT,
+}
+
+#[repr(C)]
 pub struct INITCOMMONCONTROLSEX {
     pub dw_size: DWORD,
     pub dw_icc: DWORD,
@@ -363,5 +374,12 @@ mod tests {
         assert_eq!(offset_of!(NMLISTVIEW, u_changed), 40);
         assert_eq!(offset_of!(NMLISTVIEW, pt_action), 44);
         assert_eq!(offset_of!(NMLISTVIEW, l_param), 56);
+    }
+
+    #[test]
+    fn test_windowplacement_x64_layout() {
+        assert_eq!(size_of::<WINDOWPLACEMENT>(), 44);
+        assert_eq!(offset_of!(WINDOWPLACEMENT, show_cmd), 8);
+        assert_eq!(offset_of!(WINDOWPLACEMENT, rc_normal_position), 28);
     }
 }

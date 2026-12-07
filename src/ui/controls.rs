@@ -13,6 +13,8 @@ pub const IDC_COMBO_ADAPTER: usize = 1002;
 pub const IDC_BTN_REFRESH: usize = 1003;
 pub const IDC_EDIT_CURRENT: usize = 1004;
 pub const IDC_LIST_PROFILES: usize = 1005;
+pub const IDC_LBL_CURRENT: usize = 1006;
+pub const IDC_LBL_PROFILES: usize = 1007;
 pub const IDC_BTN_APPLY: usize = 1010;
 pub const IDC_BTN_NEW: usize = 1011;
 pub const IDC_BTN_FROM_CURRENT: usize = 1012;
@@ -47,6 +49,8 @@ pub const IDM_TOOL_OPEN_DIR: usize = 2303;
 
 pub const IDM_HELP_SHORTCUTS: usize = 2401;
 pub const IDM_HELP_ABOUT: usize = 2402;
+pub const IDM_HELP_PORTAL: usize = 2403;
+pub const IDM_HELP_RELEASE: usize = 2404;
 
 fn append_item(menu: HMENU, id: usize, label: &str) {
     let w = to_wide(label);
@@ -104,12 +108,19 @@ pub fn build_main_menu(hwnd: HWND) -> HMENU {
         );
 
         let m_tool = CreatePopupMenu();
-        append_item(m_tool, IDM_TOOL_SOUND, "音声通知（ビープ音）(&S)");
+        append_item(m_tool, IDM_TOOL_SOUND, "音声通知（効果音）(&S)");
         append_item(m_tool, IDM_TOOL_CONFIRM, "適用前に確認ダイアログを表示(&P)");
         append_sep(m_tool);
         append_item(m_tool, IDM_TOOL_OPEN_DIR, "設定フォルダを開く(&O)");
 
         let m_help = CreatePopupMenu();
+        append_item(m_help, IDM_HELP_PORTAL, "公開ポータルサイトを開く(&P)");
+        append_item(
+            m_help,
+            IDM_HELP_RELEASE,
+            "ダウンロード・リリースページを開く(&D)",
+        );
+        append_sep(m_help);
         append_item(
             m_help,
             IDM_HELP_SHORTCUTS,
@@ -134,12 +145,20 @@ pub fn build_main_menu(hwnd: HWND) -> HMENU {
 }
 
 /// コンテキストメニュー（右クリック / Shift+F10）を構築する。
-pub fn build_context_menu(has_selection: bool, can_up: bool, can_down: bool) -> HMENU {
+pub fn build_context_menu(
+    has_selection: bool,
+    has_adapter: bool,
+    can_up: bool,
+    can_down: bool,
+) -> HMENU {
     // SAFETY: ポップアップメニューを構築する（呼び出し側で DestroyMenu する）。
     unsafe {
         let menu = CreatePopupMenu();
         if has_selection {
             append_item(menu, IDM_FILE_APPLY, "このプロファイルを適用(&A)...");
+            if !has_adapter {
+                EnableMenuItem(menu, IDM_FILE_APPLY as u32, MF_BYCOMMAND | MF_GRAYED);
+            }
             append_sep(menu);
             append_item(menu, IDM_EDIT_EDIT, "編集(&E)...");
             append_item(menu, IDM_EDIT_DUPLICATE, "複製(&D)");
@@ -154,6 +173,9 @@ pub fn build_context_menu(has_selection: bool, can_up: bool, can_down: bool) -> 
         } else {
             append_item(menu, IDM_EDIT_NEW, "新規作成(&N)...");
             append_item(menu, IDM_EDIT_FROM_CURRENT, "現在設定から作成(&C)...");
+            if !has_adapter {
+                EnableMenuItem(menu, IDM_EDIT_FROM_CURRENT as u32, MF_BYCOMMAND | MF_GRAYED);
+            }
             append_sep(menu);
             append_item(menu, IDM_NET_REFRESH, "アダプタ一覧を更新(&R)");
         }
@@ -213,7 +235,11 @@ pub fn sync_menu_states(hmenu: HMENU, state: &MenuSyncState) {
     set_en(IDM_NET_REFRESH, not_busy);
     set_en(IDM_NET_SHOW_ALL, not_busy);
     set_en(IDM_NET_COPY_CURRENT, not_busy && state.has_adapter);
+    set_en(IDM_TOOL_SOUND, not_busy);
+    set_en(IDM_TOOL_CONFIRM, not_busy);
     set_en(IDM_TOOL_OPEN_DIR, not_busy);
+    set_en(IDM_HELP_PORTAL, not_busy);
+    set_en(IDM_HELP_RELEASE, not_busy);
     set_en(IDM_HELP_SHORTCUTS, not_busy);
     set_en(IDM_HELP_ABOUT, not_busy);
 
@@ -290,8 +316,54 @@ mod tests {
         );
         assert_no_conflicts(
             &[
+                "アダプタ一覧を更新(&R)",
+                "全アダプタ（仮想含む）を表示(&V)",
+                "現在設定をクリップボードへコピー(&Y)",
+            ],
+            "Network Menu",
+        );
+        assert_no_conflicts(
+            &[
+                "音声通知（効果音）(&S)",
+                "適用前に確認ダイアログを表示(&P)",
+                "設定フォルダを開く(&O)",
+            ],
+            "Tool Menu",
+        );
+        assert_no_conflicts(
+            &[
+                "公開ポータルサイトを開く(&P)",
+                "ダウンロード・リリースページを開く(&D)",
+                "キーボードショートカット一覧(&K)",
+                "バージョン情報(&A)...",
+            ],
+            "Help Menu",
+        );
+        assert_no_conflicts(
+            &[
+                "このプロファイルを適用(&A)...",
+                "編集(&E)...",
+                "複製(&D)",
+                "上へ移動(&U)",
+                "下へ移動(&W)",
+                "削除(&X)...",
+            ],
+            "Context Menu (Selected)",
+        );
+        assert_no_conflicts(
+            &[
+                "新規作成(&N)...",
+                "現在設定から作成(&C)...",
+                "アダプタ一覧を更新(&R)",
+            ],
+            "Context Menu (Empty)",
+        );
+        assert_no_conflicts(
+            &[
                 "対象ネットワークアダプタ(&I):",
                 "更新(&R)",
+                "現在のネットワーク設定(&S):",
+                "登録プロファイル一覧(&L):",
                 "適用(&A)",
                 "新規(&N)",
                 "現在値から作成(&C)",

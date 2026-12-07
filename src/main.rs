@@ -9,6 +9,11 @@ use netprofile_lib::config::write_error_log;
 fn main() {
     ui::init_process_security_and_dpi();
 
+    let allow_multi = std::env::args().skip(1).any(|a| a == "--multi");
+    let Some(_single_instance) = ui::try_acquire_single_instance(allow_multi) else {
+        return;
+    };
+
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("予期しないエラーが発生しました: {info}");
         write_error_log(&msg);

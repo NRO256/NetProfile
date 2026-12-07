@@ -94,7 +94,9 @@ pub struct AppState {
     pub hwnd_lbl_adapter: HWND,
     pub hwnd_combo_adapter: HWND,
     pub hwnd_btn_refresh: HWND,
+    pub hwnd_lbl_current: HWND,
     pub hwnd_edit_current: HWND,
+    pub hwnd_lbl_profiles: HWND,
     pub hwnd_list_profiles: HWND,
     pub hwnd_btn_apply: HWND,
     pub hwnd_btn_new: HWND,
@@ -104,6 +106,7 @@ pub struct AppState {
     pub hwnd_btn_delete: HWND,
     pub hwnd_btn_restore: HWND,
     pub hwnd_status: HWND,
+    pub last_listview_auto_width: i32,
 }
 
 impl AppState {
@@ -158,8 +161,8 @@ impl AppState {
         }
     }
 
-    /// ステータスバー右ペイン（件数・管理者状態・処理状態）を更新する。
-    pub fn update_status_right(&self) {
+    /// ステータスバー右ペイン表示文字列を組み立てる。
+    pub fn format_status_right_text(&self) -> String {
         let admin_str = if self.is_admin { "管理者" } else { "標準" };
         let busy_str = if self.is_busy { " / 処理中" } else { "" };
         let fb_str = if self.is_fallback_dir {
@@ -167,13 +170,19 @@ impl AppState {
         } else {
             ""
         };
-        let text = format!(
+        format!(
             "プロファイル: {} 件 | 権限: {}{}{}",
             self.store.profiles.len(),
             admin_str,
             busy_str,
             fb_str
-        );
+        )
+    }
+
+    /// ステータスバー右ペイン（件数・管理者状態・処理状態）を更新する。
+    pub fn update_status_right(&self) {
+        super::layout::update_statusbar_parts(self);
+        let text = self.format_status_right_text();
         let w = to_wide(&text);
         // SAFETY: StatusBar パーツ 1 にテキスト設定。
         unsafe {
@@ -234,12 +243,14 @@ impl AppState {
     }
 
     /// 全子コントロールの一覧ハンドルを返す（フォント更新用）。
-    pub fn all_child_hwnds(&self) -> [HWND; 13] {
+    pub fn all_child_hwnds(&self) -> [HWND; 15] {
         [
             self.hwnd_lbl_adapter,
             self.hwnd_combo_adapter,
             self.hwnd_btn_refresh,
+            self.hwnd_lbl_current,
             self.hwnd_edit_current,
+            self.hwnd_lbl_profiles,
             self.hwnd_list_profiles,
             self.hwnd_btn_apply,
             self.hwnd_btn_new,
@@ -255,6 +266,7 @@ impl AppState {
     /// DPI 変更時に新フォントを全コントロールへ適用してから旧フォントを破棄する（win32-rust-gui.md §9 準拠）。
     pub fn on_dpi_changed(&mut self, new_dpi: u32) {
         self.dpi = new_dpi;
+        self.last_listview_auto_width = 0;
         let new_font = create_ui_font(new_dpi);
         if new_font != 0 {
             let old_font = self.hfont;
@@ -271,6 +283,11 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// システム設定・フォント変更時に現在 DPI で UI フォントを再生成する。
+    pub fn refresh_ui_font(&mut self) {
+        self.on_dpi_changed(self.dpi);
     }
 
     pub fn format_window_title(&self) -> String {
@@ -298,7 +315,9 @@ impl AppState {
             hwnd_lbl_adapter: 0,
             hwnd_combo_adapter: 0,
             hwnd_btn_refresh: 0,
+            hwnd_lbl_current: 0,
             hwnd_edit_current: 0,
+            hwnd_lbl_profiles: 0,
             hwnd_list_profiles: 0,
             hwnd_btn_apply: 0,
             hwnd_btn_new: 0,
@@ -308,6 +327,7 @@ impl AppState {
             hwnd_btn_delete: 0,
             hwnd_btn_restore: 0,
             hwnd_status: 0,
+            last_listview_auto_width: 0,
         }
     }
 

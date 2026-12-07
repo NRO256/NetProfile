@@ -17,20 +17,23 @@ use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotStore, resolve_dat
 use controls::{
     IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FROM_CURRENT,
     IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER, IDC_EDIT_CURRENT,
-    IDC_LBL_ADAPTER, IDC_LIST_PROFILES, IDC_STATUSBAR, build_main_menu,
+    IDC_LBL_ADAPTER, IDC_LBL_CURRENT, IDC_LBL_PROFILES, IDC_LIST_PROFILES, IDC_STATUSBAR,
+    build_main_menu,
 };
 use ffi::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, COINIT_APARTMENTTHREADED,
-    COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CoInitializeEx, CoUninitialize, CreateWindowExW,
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DispatchMessageW, EM_SETLIMITTEXT, ES_AUTOVSCROLL,
-    ES_LEFT, ES_MULTILINE, ES_READONLY, GetMessageW, GetModuleHandleW, GetMonitorInfoW, HWND,
+    COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CloseHandle, CoInitializeEx, CoUninitialize,
+    CreateMutexW, CreateWindowExW, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DispatchMessageW,
+    EM_SETLIMITTEXT, ERROR_ALREADY_EXISTS, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_READONLY,
+    FindWindowW, GetLastError, GetMessageW, GetModuleHandleW, GetMonitorInfoW, HANDLE, HWND,
     ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, IDC_ARROW, IDI_APPLICATION, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, IsDialogMessageW, LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT, LVCF_SUBITEM,
-    LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_REPORT, LVS_SHOWSELALWAYS,
-    LVS_SINGLESEL, LoadCursorW, LoadIconW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MSG, MonitorFromWindow, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT, SW_SHOWMAXIMIZED,
-    SW_SHOWNORMAL, SendMessageW, SetDefaultDllDirectories, SetFocus, SetProcessDpiAwarenessContext,
+    InitCommonControlsEx, IsDialogMessageW, IsIconic, LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT,
+    LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES,
+    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LoadCursorW, LoadIconW, MB_ICONWARNING,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, RegisterClassExW,
+    SBARS_SIZEGRIP, SS_LEFT, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW,
+    SetDefaultDllDirectories, SetFocus, SetForegroundWindow, SetProcessDpiAwarenessContext,
     ShowWindow, TranslateMessage, UpdateWindow, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
     WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
@@ -44,6 +47,51 @@ use theme::{apply_explorer_theme, create_ui_font};
 use wndproc::main_wnd_proc;
 
 const MAIN_WINDOW_CLASS: &str = "NetProfileMainWindowClass";
+const SINGLE_INSTANCE_MUTEX: &str = r"Local\NetProfile_SingleInstance_Mutex";
+
+pub struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: CreateMutexW で確保した Mutex ハンドルを解放する。
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// 名前付き Mutex による多重起動防止。既存インスタンスがある場合は既存ウィンドウを前面化して `None` を返す。
+pub fn try_acquire_single_instance(allow_multi: bool) -> Option<SingleInstanceGuard> {
+    if allow_multi {
+        return Some(SingleInstanceGuard(0));
+    }
+    let mutex_w = to_wide(SINGLE_INSTANCE_MUTEX);
+    // SAFETY: 現ユーザーセッションスコープの名前付き Mutex を取得する。
+    let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, mutex_w.as_ptr()) };
+    if handle == 0 {
+        return Some(SingleInstanceGuard(0));
+    }
+    // SAFETY: 直前の CreateMutexW が既存 Mutex を開いたか確認する。
+    let err = unsafe { GetLastError() };
+    if err == ERROR_ALREADY_EXISTS {
+        // SAFETY: 既存ウィンドウを復元・前面化してからハンドルを閉じて終了させる。
+        unsafe {
+            CloseHandle(handle);
+            let cls_w = to_wide(MAIN_WINDOW_CLASS);
+            let existing = FindWindowW(cls_w.as_ptr(), std::ptr::null());
+            if existing != 0 {
+                if IsIconic(existing) != 0 {
+                    ShowWindow(existing, SW_RESTORE);
+                }
+                SetForegroundWindow(existing);
+            }
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard(handle))
+}
 
 struct ComGuard(bool);
 
@@ -171,7 +219,7 @@ pub fn run_app() -> Result<(), String> {
         last_snapshot,
     });
     create_child_controls(&mut state, hinst);
-    relayout(&state);
+    relayout(&mut state);
     set_app_state(state);
 
     // 初期データ読込とフォーカス設定
@@ -274,6 +322,13 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         0,
         IDC_BTN_REFRESH,
     );
+    state.hwnd_lbl_current = make(
+        "STATIC",
+        "現在のネットワーク設定(&S):",
+        SS_LEFT,
+        0,
+        IDC_LBL_CURRENT,
+    );
     state.hwnd_edit_current = make(
         "EDIT",
         "",
@@ -286,6 +341,13 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         SendMessageW(state.hwnd_edit_current, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0);
     }
 
+    state.hwnd_lbl_profiles = make(
+        "STATIC",
+        "登録プロファイル一覧(&L):",
+        SS_LEFT,
+        0,
+        IDC_LBL_PROFILES,
+    );
     state.hwnd_list_profiles = make(
         "SysListView32",
         "",
