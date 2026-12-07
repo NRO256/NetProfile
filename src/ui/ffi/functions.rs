@@ -72,6 +72,7 @@ unsafe extern "system" {
     pub fn SetWindowTextW(h_wnd: HWND, lp_string: *const u16) -> BOOL;
     pub fn GetWindowTextLengthW(h_wnd: HWND) -> i32;
     pub fn GetWindowTextW(h_wnd: HWND, lp_string: *mut u16, n_max_count: i32) -> i32;
+    pub fn GetClassNameW(h_wnd: HWND, lp_class_name: *mut u16, n_max_count: i32) -> i32;
     pub fn MoveWindow(
         h_wnd: HWND,
         x: i32,

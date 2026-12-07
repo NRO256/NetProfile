@@ -4,18 +4,20 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use super::super::ffi::{
-    AdjustWindowRectExForDpi, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, COLOR_BTNFACE,
-    COLOR_WINDOWTEXT, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, EnableWindow, GWLP_USERDATA, GetFocus, GetMessageW, GetModuleHandleW,
-    GetMonitorInfoW, GetWindowLongPtrW, GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL,
+    AdjustWindowRectExForDpi, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL,
+    COLOR_BTNFACE, COLOR_WINDOWTEXT, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DC_HASDEFID,
+    DM_GETDEFID, DefWindowProcW, DestroyWindow, DispatchMessageW, EM_SETSEL, EnableWindow,
+    GWLP_USERDATA, GetClassNameW, GetFocus, GetKeyState, GetMessageW, GetModuleHandleW,
+    GetMonitorInfoW, GetWindowLongPtrW, GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL, IDOK,
     IsDialogMessageW, IsWindow, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, PostQuitMessage, RECT,
     RegisterClassExW, SW_SHOW, SendMessageW, SetBkMode, SetFocus, SetForegroundWindow,
-    SetTextColor, SetWindowLongPtrW, ShowWindow, TRANSPARENT, TranslateMessage, UINT, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_SETFONT, WNDCLASSEXW, WPARAM, WS_CAPTION, WS_CHILD,
-    WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    SetTextColor, SetWindowLongPtrW, ShowWindow, TRANSPARENT, TranslateMessage, UINT, VK_CONTROL,
+    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_KEYDOWN,
+    WM_SETFONT, WNDCLASSEXW, WPARAM, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_POPUP,
+    WS_SYSMENU, WS_VISIBLE,
 };
-use super::super::helpers::{scale_dpi, show_message_box, to_wide};
+use super::super::helpers::{ask_confirm_default_no, scale_dpi, show_message_box, to_wide};
 
 const MODAL_CLASS_NAME: &str = "NetProfileModalDialogClass";
 
@@ -54,13 +56,22 @@ pub(super) enum ModalCommandResult {
         message: String,
         focus_field: &'static str,
     },
+    ConfirmThenCommit {
+        title: &'static str,
+        message: String,
+    },
 }
 
 pub(super) trait ModalHandler {
     fn on_command(&mut self, dlg: HWND, ctrl_id: u16, notify_code: u16) -> ModalCommandResult;
     fn focus_field_by_name(&mut self, _field: &'static str) {}
+    fn on_confirm_accepted(&mut self) {}
     fn is_done(&self) -> bool;
     fn mark_cancel(&mut self);
+}
+
+pub(super) const fn default_button_def_id(id: i32) -> LRESULT {
+    ((DC_HASDEFID << 16) | ((id as usize) & 0xFFFF)) as LRESULT
 }
 
 struct ModalBox<'a> {
@@ -89,6 +100,9 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
     // SAFETY: メッセージループ終了前に GWLP_USERDATA=0 に戻されるため生存期間が保証される。
     unsafe {
         match msg {
+            DM_GETDEFID => {
+                return default_button_def_id(IDOK);
+            }
             WM_CTLCOLORSTATIC => {
                 let hdc = wparam as isize;
                 SetBkMode(hdc, TRANSPARENT);
@@ -129,6 +143,15 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
                         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
                         if !ptr.is_null() {
                             (*ptr).handler.focus_field_by_name(focus_field);
+                        }
+                        return 0;
+                    }
+                    ModalCommandResult::ConfirmThenCommit { title, message } => {
+                        if ask_confirm_default_no(hwnd, title, &message) {
+                            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
+                            if !ptr.is_null() {
+                                (*ptr).handler.on_confirm_accepted();
+                            }
                         }
                         return 0;
                     }
@@ -228,6 +251,27 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
             if ret < 0 {
                 break;
             }
+            if msg.message == WM_KEYDOWN {
+                let focus = GetFocus();
+                let cls = get_window_class_name(focus);
+                if cls.eq_ignore_ascii_case("ComboBox")
+                    && (msg.wparam == VK_ESCAPE || msg.wparam == VK_RETURN)
+                    && SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0) != 0
+                {
+                    TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                    continue;
+                }
+                if msg.wparam == 0x41
+                    && GetKeyState(VK_CONTROL) < 0
+                    && GetKeyState(VK_MENU) >= 0
+                    && GetKeyState(VK_SHIFT) >= 0
+                    && cls.eq_ignore_ascii_case("Edit")
+                {
+                    SendMessageW(focus, EM_SETSEL, 0, -1);
+                    continue;
+                }
+            }
             if IsDialogMessageW(dlg, &raw mut msg) == 0 {
                 TranslateMessage(&raw const msg);
                 DispatchMessageW(&raw const msg);
@@ -304,4 +348,31 @@ pub(super) fn get_combo_sel(hwnd: HWND) -> usize {
     // SAFETY: ComboBox の現在選択インデックス取得。
     let v = unsafe { SendMessageW(hwnd, CB_GETCURSEL, 0, 0) };
     if v < 0 { 0 } else { v as usize }
+}
+
+fn get_window_class_name(hwnd: HWND) -> String {
+    if hwnd == 0 {
+        return String::new();
+    }
+    let mut buf = [0u16; 64];
+    // SAFETY: NUL 終端済みのクラス名を受け取る。
+    let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_button_def_id() {
+        let def_id = default_button_def_id(IDOK);
+        assert_eq!(def_id, 0x534B_0001);
+        assert_eq!((def_id as usize) >> 16, DC_HASDEFID);
+        assert_eq!((def_id as usize) & 0xFFFF, IDOK as usize);
+    }
 }

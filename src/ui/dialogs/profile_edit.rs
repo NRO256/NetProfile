@@ -9,13 +9,14 @@ use netprofile_lib::model::{
 };
 use netprofile_lib::validation::validate_profile;
 
+use super::super::a11y::notify_screen_reader;
 use super::super::ffi::{
     BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
-    CBS_HASSTRINGS, EM_SETSEL, ES_AUTOHSCROLL, ES_LEFT, EnableWindow, GetFocus, HFONT, HWND,
-    IDCANCEL, IDOK, SS_LEFT, SS_NOPREFIX, SendMessageW, SetFocus, WS_BORDER, WS_EX_CLIENTEDGE,
-    WS_GROUP, WS_TABSTOP, WS_VSCROLL,
+    CBS_HASSTRINGS, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETSEL, ES_AUTOHSCROLL, ES_LEFT,
+    EnableWindow, GetFocus, HFONT, HWND, IDCANCEL, IDOK, SS_LEFT, SS_NOPREFIX, SendMessageW,
+    SetFocus, WS_BORDER, WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
 };
-use super::super::helpers::{get_window_dpi, get_window_text, scale_dpi, set_window_text};
+use super::super::helpers::{get_window_dpi, get_window_text, scale_dpi, set_window_text, to_wide};
 use super::modal::{
     ControlSpec, ModalCommandResult, ModalHandler, add_combo_items, create_modal_window,
     get_combo_sel, make_control, run_modal_loop,
@@ -39,6 +40,55 @@ const IDC_ED_V6_DNS_MODE: u16 = 4024;
 const IDC_ED_V6_DNS1: u16 = 4025;
 const IDC_ED_V6_DNS2: u16 = 4026;
 const IDC_ED_BTN_IMPORT_CUR: u16 = 4030;
+
+const PROFILE_EDIT_ACCEL_LABELS: [&str; 6] = [
+    "プロファイル名(&N):",
+    "対象アダプタ(&A):",
+    "メモ(&M):",
+    "現在設定を取り込む(&G)",
+    "保存(&S)",
+    "キャンセル(&C)",
+];
+
+fn find_missing_adapter_guid(
+    initial: &NetworkProfile,
+    adapters: &[NetworkAdapterInfo],
+) -> Option<String> {
+    let guid = initial.preferred_adapter_guid.as_deref()?;
+    let exists = adapters
+        .iter()
+        .any(|a| a.adapter_guid.eq_ignore_ascii_case(guid));
+    if exists { None } else { Some(guid.to_string()) }
+}
+
+fn resolve_selected_adapter_guid(
+    combo_sel: usize,
+    adapters: &[NetworkAdapterInfo],
+    missing_adapter_guid: Option<&str>,
+) -> Option<String> {
+    if combo_sel == 0 {
+        return None;
+    }
+    if let Some(adapter) = adapters.get(combo_sel - 1) {
+        return Some(adapter.adapter_guid.clone());
+    }
+    if combo_sel == adapters.len() + 1 {
+        return missing_adapter_guid.map(ToString::to_string);
+    }
+    None
+}
+
+fn configure_edit(hwnd: HWND, max_chars: usize, cue: &str) {
+    if hwnd == 0 {
+        return;
+    }
+    let cue_w = to_wide(cue);
+    // SAFETY: EDIT の文字数上限と Cue Banner を設定する。
+    unsafe {
+        SendMessageW(hwnd, EM_SETLIMITTEXT, max_chars, 0);
+        SendMessageW(hwnd, EM_SETCUEBANNER, 0, cue_w.as_ptr() as isize);
+    }
+}
 
 const fn ipv4_mode_to_index(mode: Ipv4Mode) -> usize {
     match mode {
@@ -107,7 +157,9 @@ fn parse_opt_addr<T: FromStr>(
 struct ProfileEditHandler<'a> {
     profile_id: String,
     adapters: &'a [NetworkAdapterInfo],
+    missing_adapter_guid: Option<String>,
     current_adapter: Option<&'a NetworkAdapterInfo>,
+    pending_confirm_profile: Option<NetworkProfile>,
     result: Option<NetworkProfile>,
     done: bool,
 
@@ -131,7 +183,7 @@ struct ProfileEditHandler<'a> {
 }
 
 impl ProfileEditHandler<'_> {
-    fn sync_enabled_fields(&self) {
+    fn sync_enabled_fields(&self, dlg: HWND, announce_correction: bool) {
         let v4_static = index_to_ipv4_mode(get_combo_sel(self.h_v4_mode)) == Ipv4Mode::Static;
         let v4_dns_mode = index_to_dns_mode(get_combo_sel(self.h_v4_dns_mode));
         // 仕様書 §5.1: IPv4 Static 選択時に DNS Auto(1) が選ばれていたら Manual(2) へ自動補正
@@ -143,6 +195,12 @@ impl ProfileEditHandler<'_> {
                     CB_SETCURSEL,
                     dns_mode_to_index(DnsMode::Manual),
                     0,
+                );
+            }
+            if announce_correction {
+                notify_screen_reader(
+                    dlg,
+                    "IPv4 固定設定のため DNS モードを手動指定へ変更しました。",
                 );
             }
         }
@@ -176,7 +234,7 @@ impl ProfileEditHandler<'_> {
         }
     }
 
-    fn populate_from_profile(&self, p: &NetworkProfile) {
+    fn populate_from_profile(&self, dlg: HWND, p: &NetworkProfile) {
         set_window_text(self.h_name, &p.name);
         set_window_text(self.h_memo, &p.memo);
 
@@ -188,6 +246,12 @@ impl ProfileEditHandler<'_> {
                     .iter()
                     .position(|a| a.adapter_guid.eq_ignore_ascii_case(g))
                     .map(|idx| idx + 1)
+                    .or_else(|| {
+                        self.missing_adapter_guid
+                            .as_deref()
+                            .filter(|mg| mg.eq_ignore_ascii_case(g))
+                            .map(|_| self.adapters.len() + 1)
+                    })
             })
             .unwrap_or(0);
         // SAFETY: ComboBox 選択反映。
@@ -279,7 +343,7 @@ impl ProfileEditHandler<'_> {
                 .unwrap_or_default(),
         );
 
-        self.sync_enabled_fields();
+        self.sync_enabled_fields(dlg, false);
     }
 
     fn focus_field(&self, field: &str) {
@@ -310,13 +374,11 @@ impl ProfileEditHandler<'_> {
         let name = get_window_text(self.h_name).trim().to_string();
         let memo = get_window_text(self.h_memo).trim().to_string();
         let adapter_sel = get_combo_sel(self.h_adapter);
-        let preferred_adapter_guid = if adapter_sel > 0 {
-            self.adapters
-                .get(adapter_sel - 1)
-                .map(|a| a.adapter_guid.clone())
-        } else {
-            None
-        };
+        let preferred_adapter_guid = resolve_selected_adapter_guid(
+            adapter_sel,
+            self.adapters,
+            self.missing_adapter_guid.as_deref(),
+        );
 
         let v4_ip_mode = index_to_ipv4_mode(get_combo_sel(self.h_v4_mode));
         let v4_dns_mode = index_to_dns_mode(get_combo_sel(self.h_v4_dns_mode));
@@ -417,14 +479,14 @@ impl ProfileEditHandler<'_> {
 }
 
 impl ModalHandler for ProfileEditHandler<'_> {
-    fn on_command(&mut self, _dlg: HWND, ctrl_id: u16, notify_code: u16) -> ModalCommandResult {
+    fn on_command(&mut self, dlg: HWND, ctrl_id: u16, notify_code: u16) -> ModalCommandResult {
         if notify_code == CBN_SELCHANGE
             && matches!(
                 ctrl_id,
                 IDC_ED_V4_MODE | IDC_ED_V4_DNS_MODE | IDC_ED_V6_MODE | IDC_ED_V6_DNS_MODE
             )
         {
-            self.sync_enabled_fields();
+            self.sync_enabled_fields(dlg, true);
             return ModalCommandResult::Handled;
         }
         if ctrl_id == IDC_ED_BTN_IMPORT_CUR {
@@ -435,14 +497,25 @@ impl ModalHandler for ProfileEditHandler<'_> {
                 } else {
                     current_name
                 };
-                let imported = profile_from_adapter(self.profile_id.clone(), name, adapter);
-                self.populate_from_profile(&imported);
+                let current_memo = get_window_text(self.h_memo);
+                let mut imported = profile_from_adapter(self.profile_id.clone(), name, adapter);
+                if !current_memo.trim().is_empty() {
+                    imported.memo = current_memo;
+                }
+                self.populate_from_profile(dlg, &imported);
             }
             return ModalCommandResult::Handled;
         }
         if ctrl_id == IDOK as u16 {
             return match self.try_collect() {
                 Ok(profile) => {
+                    if profile.is_all_unchanged() {
+                        self.pending_confirm_profile = Some(profile);
+                        return ModalCommandResult::ConfirmThenCommit {
+                            title: "保存の確認",
+                            message: "IPv4・IPv6・DNS のすべての設定が「変更しない」になっています。\r\nこのままプロファイルを保存しますか？".to_string(),
+                        };
+                    }
                     self.result = Some(profile);
                     self.done = true;
                     ModalCommandResult::Handled
@@ -461,11 +534,17 @@ impl ModalHandler for ProfileEditHandler<'_> {
         self.focus_field(field);
     }
 
+    fn on_confirm_accepted(&mut self) {
+        self.result = self.pending_confirm_profile.take();
+        self.done = true;
+    }
+
     fn is_done(&self) -> bool {
         self.done
     }
 
     fn mark_cancel(&mut self) {
+        self.pending_confirm_profile = None;
         self.result = None;
         self.done = true;
     }
@@ -553,21 +632,30 @@ impl DialogBuilder {
     }
 }
 
-fn build_basic_section(b: &DialogBuilder, adapters: &[NetworkAdapterInfo]) -> (HWND, HWND, HWND) {
-    b.label("プロファイル名(&N):", SS_LEFT, 14, 16, 130);
-    let h_name = b.edit(IDC_ED_NAME, WS_BORDER, 150, 12, 454, 26);
+fn build_basic_section(
+    b: &DialogBuilder,
+    adapters: &[NetworkAdapterInfo],
+    missing_adapter_guid: Option<&str>,
+) -> (HWND, HWND, HWND) {
+    b.label(PROFILE_EDIT_ACCEL_LABELS[0], SS_LEFT, 14, 16, 130);
+    let h_name = b.edit(IDC_ED_NAME, WS_BORDER, 150, 12, 516, 26);
+    configure_edit(h_name, 64, "例: 自宅 / 職場LAN");
 
-    b.label("対象アダプタ(&A):", SS_LEFT, 14, 48, 130);
-    let h_adapter = b.combo(IDC_ED_ADAPTER, WS_VSCROLL, 150, 44, 454, 220);
+    b.label(PROFILE_EDIT_ACCEL_LABELS[1], SS_LEFT, 14, 48, 130);
+    let h_adapter = b.combo(IDC_ED_ADAPTER, WS_VSCROLL, 150, 44, 516, 220);
     let mut adapter_labels = vec!["(実行時に画面で選択中のアダプタ)".to_string()];
     for a in adapters {
         adapter_labels.push(a.display_label());
     }
+    if let Some(guid) = missing_adapter_guid {
+        adapter_labels.push(format!("(未検出のアダプタ: {guid})"));
+    }
     let label_refs: Vec<&str> = adapter_labels.iter().map(String::as_str).collect();
     add_combo_items(h_adapter, &label_refs, 0);
 
-    b.label("メモ(&M):", SS_LEFT, 14, 80, 130);
-    let h_memo = b.edit(IDC_ED_MEMO, WS_BORDER, 150, 76, 454, 26);
+    b.label(PROFILE_EDIT_ACCEL_LABELS[2], SS_LEFT, 14, 80, 130);
+    let h_memo = b.edit(IDC_ED_MEMO, WS_BORDER, 150, 76, 516, 26);
+    configure_edit(h_memo, 256, "用途や設置場所などのメモ（任意）");
     (h_name, h_adapter, h_memo)
 }
 
@@ -582,36 +670,45 @@ struct ProtoFields {
 }
 
 fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
-    b.group("IPv4 設定", 14, 112, 590, 172);
-    b.label("IPv4 モード:", SS_LEFT | SS_NOPREFIX, 26, 136, 110);
-    let mode = b.combo(IDC_ED_V4_MODE, 0, 144, 132, 170, 140);
+    b.group("IPv4 設定", 14, 112, 652, 174);
+
+    // 左列（IP 設定一式）を Tab 順で連続生成
+    b.label("IPv4 モード:", SS_LEFT | SS_NOPREFIX, 26, 136, 114);
+    let mode = b.combo(IDC_ED_V4_MODE, 0, 144, 132, 206, 140);
     add_combo_items(mode, &["変更しない", "DHCP (自動取得)", "固定 IP"], 0);
 
-    b.label("DNS モード:", SS_LEFT | SS_NOPREFIX, 328, 136, 86);
-    let dns_mode = b.combo(IDC_ED_V4_DNS_MODE, 0, 418, 132, 174, 140);
+    let addr = b.labeled_ip_edit("IPv4 アドレス:", IDC_ED_V4_ADDR, (26, 114), (144, 206), 164);
+    configure_edit(addr, 15, "例: 192.168.1.50");
+    let mask_or_prefix = b.labeled_ip_edit(
+        "サブネットマスク:",
+        IDC_ED_V4_MASK,
+        (26, 114),
+        (144, 206),
+        196,
+    );
+    configure_edit(mask_or_prefix, 15, "例: 255.255.255.0");
+    let gw = b.labeled_ip_edit("ゲートウェイ:", IDC_ED_V4_GW, (26, 114), (144, 206), 228);
+    configure_edit(gw, 15, "例: 192.168.1.1（任意）");
+
+    // 右列（DNS 設定一式）を Tab 順で連続生成
+    b.label("DNS モード:", SS_LEFT | SS_NOPREFIX, 366, 136, 86);
+    let dns_mode = b.combo(IDC_ED_V4_DNS_MODE, 0, 454, 132, 200, 140);
     add_combo_items(
         dns_mode,
         &["変更しない", "自動取得 (DHCP時のみ)", "手動指定"],
         0,
     );
 
-    let addr = b.labeled_ip_edit("IPv4 アドレス:", IDC_ED_V4_ADDR, (26, 110), (144, 170), 164);
-    let dns1 = b.labeled_ip_edit("優先 DNS:", IDC_ED_V4_DNS1, (328, 86), (418, 174), 164);
-    let mask_or_prefix = b.labeled_ip_edit(
-        "サブネットマスク:",
-        IDC_ED_V4_MASK,
-        (26, 114),
-        (144, 170),
-        196,
-    );
-    let dns2 = b.labeled_ip_edit("代替 DNS:", IDC_ED_V4_DNS2, (328, 86), (418, 174), 196);
-    let gw = b.labeled_ip_edit("ゲートウェイ:", IDC_ED_V4_GW, (26, 110), (144, 170), 228);
+    let dns1 = b.labeled_ip_edit("優先 DNS:", IDC_ED_V4_DNS1, (366, 86), (454, 200), 164);
+    configure_edit(dns1, 15, "例: 1.1.1.1");
+    let dns2 = b.labeled_ip_edit("代替 DNS:", IDC_ED_V4_DNS2, (366, 86), (454, 200), 196);
+    configure_edit(dns2, 15, "例: 8.8.8.8（任意）");
     b.label(
         "※固定IP時はDNS自動不可",
         SS_LEFT | SS_NOPREFIX,
-        328,
+        366,
         232,
-        264,
+        288,
     );
 
     ProtoFields {
@@ -626,32 +723,41 @@ fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
 }
 
 fn build_ipv6_section(b: &DialogBuilder) -> ProtoFields {
-    b.group("IPv6 設定", 14, 294, 590, 172);
-    b.label("IPv6 モード:", SS_LEFT | SS_NOPREFIX, 26, 318, 110);
-    let mode = b.combo(IDC_ED_V6_MODE, 0, 144, 314, 170, 140);
+    b.group("IPv6 設定", 14, 296, 652, 174);
+
+    // 左列（IPv6 設定一式）を Tab 順で連続生成
+    b.label("IPv6 モード:", SS_LEFT | SS_NOPREFIX, 26, 320, 114);
+    let mode = b.combo(IDC_ED_V6_MODE, 0, 144, 316, 206, 140);
     add_combo_items(mode, &["変更しない", "自動 (SLAAC/DHCPv6)", "固定 IP"], 0);
 
-    b.label("DNSv6 モード:", SS_LEFT | SS_NOPREFIX, 328, 318, 86);
-    let dns_mode = b.combo(IDC_ED_V6_DNS_MODE, 0, 418, 314, 174, 140);
-    add_combo_items(dns_mode, &["変更しない", "自動取得", "手動指定"], 0);
-
-    let addr = b.labeled_ip_edit("IPv6 アドレス:", IDC_ED_V6_ADDR, (26, 110), (144, 170), 346);
-    let dns1 = b.labeled_ip_edit("優先 DNSv6:", IDC_ED_V6_DNS1, (328, 86), (418, 174), 346);
+    let addr = b.labeled_ip_edit("IPv6 アドレス:", IDC_ED_V6_ADDR, (26, 114), (144, 206), 348);
+    configure_edit(addr, 45, "例: 2001:db8::50");
     let mask_or_prefix = b.labeled_ip_edit(
         "プレフィックス長:",
         IDC_ED_V6_PREFIX,
         (26, 114),
-        (144, 170),
-        378,
+        (144, 206),
+        380,
     );
-    let dns2 = b.labeled_ip_edit("代替 DNSv6:", IDC_ED_V6_DNS2, (328, 86), (418, 174), 378);
-    let gw = b.labeled_ip_edit("ゲートウェイ:", IDC_ED_V6_GW, (26, 110), (144, 170), 410);
+    configure_edit(mask_or_prefix, 3, "例: 64");
+    let gw = b.labeled_ip_edit("ゲートウェイ:", IDC_ED_V6_GW, (26, 114), (144, 206), 412);
+    configure_edit(gw, 45, "例: fe80::1（任意）");
+
+    // 右列（DNSv6 設定一式）を Tab 順で連続生成
+    b.label("DNSv6 モード:", SS_LEFT | SS_NOPREFIX, 366, 320, 86);
+    let dns_mode = b.combo(IDC_ED_V6_DNS_MODE, 0, 454, 316, 200, 140);
+    add_combo_items(dns_mode, &["変更しない", "自動取得", "手動指定"], 0);
+
+    let dns1 = b.labeled_ip_edit("優先 DNSv6:", IDC_ED_V6_DNS1, (366, 86), (454, 200), 348);
+    configure_edit(dns1, 45, "例: 2606:4700:4700::1111");
+    let dns2 = b.labeled_ip_edit("代替 DNSv6:", IDC_ED_V6_DNS2, (366, 86), (454, 200), 380);
+    configure_edit(dns2, 45, "例: 2001:4860:4860::8888（任意）");
     b.label(
         "※固定IPv6時はRA無効化",
         SS_LEFT | SS_NOPREFIX,
-        328,
-        414,
-        264,
+        366,
+        416,
+        288,
     );
 
     ProtoFields {
@@ -668,9 +774,9 @@ fn build_ipv6_section(b: &DialogBuilder) -> ProtoFields {
 fn build_footer_buttons(b: &DialogBuilder, has_current_adapter: bool) {
     let btn_imp = b.button(
         IDC_ED_BTN_IMPORT_CUR as usize,
-        "現在設定を取り込む(&G)",
+        PROFILE_EDIT_ACCEL_LABELS[3],
         BS_PUSHBUTTON,
-        (14, 478, 180, 30),
+        (14, 480, 190, 30),
     );
     if !has_current_adapter {
         // SAFETY: アダプタ未選択時は取り込みボタンを無効化。
@@ -680,15 +786,15 @@ fn build_footer_buttons(b: &DialogBuilder, has_current_adapter: bool) {
     }
     b.button(
         IDOK as usize,
-        "保存(&S)",
+        PROFILE_EDIT_ACCEL_LABELS[4],
         BS_DEFPUSHBUTTON,
-        (416, 478, 90, 30),
+        (468, 480, 94, 30),
     );
     b.button(
         IDCANCEL as usize,
-        "キャンセル",
+        PROFILE_EDIT_ACCEL_LABELS[5],
         BS_PUSHBUTTON,
-        (514, 478, 90, 30),
+        (570, 480, 96, 30),
     );
 }
 
@@ -702,13 +808,15 @@ pub fn prompt_edit_profile(
     current_adapter: Option<&NetworkAdapterInfo>,
 ) -> Option<NetworkProfile> {
     let dpi = get_window_dpi(parent);
-    let dlg = create_modal_window(parent, title, 620, 520, dpi);
+    let dlg = create_modal_window(parent, title, 680, 524, dpi);
     if dlg == 0 {
         return None;
     }
 
+    let missing_adapter_guid = find_missing_adapter_guid(initial, adapters);
     let b = DialogBuilder { dlg, font, dpi };
-    let (h_name, h_adapter, h_memo) = build_basic_section(&b, adapters);
+    let (h_name, h_adapter, h_memo) =
+        build_basic_section(&b, adapters, missing_adapter_guid.as_deref());
     let v4 = build_ipv4_section(&b);
     let v6 = build_ipv6_section(&b);
     build_footer_buttons(&b, current_adapter.is_some());
@@ -716,7 +824,9 @@ pub fn prompt_edit_profile(
     let mut handler = ProfileEditHandler {
         profile_id: initial.id.clone(),
         adapters,
+        missing_adapter_guid,
         current_adapter,
+        pending_confirm_profile: None,
         result: None,
         done: false,
         h_name,
@@ -737,7 +847,7 @@ pub fn prompt_edit_profile(
         h_v6_dns1: v6.dns1,
         h_v6_dns2: v6.dns2,
     };
-    handler.populate_from_profile(initial);
+    handler.populate_from_profile(dlg, initial);
     run_modal_loop(parent, dlg, h_name, &mut handler);
     handler.result
 }
@@ -756,6 +866,71 @@ mod tests {
         }
         for mode in [DnsMode::Unchanged, DnsMode::Auto, DnsMode::Manual] {
             assert_eq!(index_to_dns_mode(dns_mode_to_index(mode)), mode);
+        }
+    }
+
+    #[test]
+    fn test_resolve_selected_adapter_guid_and_missing_detection() {
+        let a1 = NetworkAdapterInfo {
+            adapter_guid: "{11111111-1111-1111-1111-111111111111}".to_string(),
+            friendly_name: "LAN".to_string(),
+            ..Default::default()
+        };
+        let adapters = vec![a1];
+        let missing = "{22222222-2222-2222-2222-222222222222}";
+
+        let prof_missing = NetworkProfile {
+            preferred_adapter_guid: Some(missing.to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            find_missing_adapter_guid(&prof_missing, &adapters),
+            Some(missing.to_string())
+        );
+        let prof_present = NetworkProfile {
+            preferred_adapter_guid: Some("{11111111-1111-1111-1111-111111111111}".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(find_missing_adapter_guid(&prof_present, &adapters), None);
+
+        assert_eq!(
+            resolve_selected_adapter_guid(0, &adapters, Some(missing)),
+            None
+        );
+        assert_eq!(
+            resolve_selected_adapter_guid(1, &adapters, Some(missing)),
+            Some("{11111111-1111-1111-1111-111111111111}".to_string())
+        );
+        assert_eq!(
+            resolve_selected_adapter_guid(2, &adapters, Some(missing)),
+            Some(missing.to_string())
+        );
+        assert_eq!(
+            resolve_selected_adapter_guid(3, &adapters, Some(missing)),
+            None
+        );
+    }
+
+    #[test]
+    fn test_profile_edit_accelerators_have_no_conflicts() {
+        let mut seen = std::collections::HashSet::new();
+        for label in PROFILE_EDIT_ACCEL_LABELS {
+            let mut chars = label.chars().peekable();
+            let mut accel = None;
+            while let Some(c) = chars.next() {
+                if c == '&'
+                    && let Some(&next) = chars.peek()
+                {
+                    if next == '&' {
+                        chars.next();
+                    } else {
+                        accel = Some(next.to_ascii_uppercase());
+                        break;
+                    }
+                }
+            }
+            let ch = accel.expect("label must have accelerator");
+            assert!(seen.insert(ch), "duplicate accelerator '&{ch}' in {label}");
         }
     }
 }

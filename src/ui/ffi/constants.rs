@@ -96,9 +96,14 @@ pub const CB_ADDSTRING: UINT = 0x0143;
 pub const CB_GETCURSEL: UINT = 0x0147;
 pub const CB_RESETCONTENT: UINT = 0x014B;
 pub const CB_SETCURSEL: UINT = 0x014E;
+pub const CB_GETDROPPEDSTATE: UINT = 0x0157;
 
 pub const EM_SETSEL: UINT = 0x00B1;
 pub const EM_SETLIMITTEXT: UINT = 0x00C5;
+pub const EM_SETCUEBANNER: UINT = 0x1501;
+
+pub const DM_GETDEFID: UINT = 0x0400;
+pub const DC_HASDEFID: usize = 0x534B;
 
 pub const SB_SETPARTS: UINT = 0x0404;
 pub const SB_SETTEXTW: UINT = 0x040B;
@@ -108,6 +113,7 @@ pub const VK_RETURN: usize = 0x0D;
 pub const VK_SHIFT: i32 = 0x10;
 pub const VK_CONTROL: i32 = 0x11;
 pub const VK_MENU: i32 = 0x12;
+pub const VK_ESCAPE: usize = 0x1B;
 pub const VK_UP: usize = 0x26;
 pub const VK_DOWN: usize = 0x28;
 pub const VK_DELETE: usize = 0x2E;
