@@ -1,69 +1,109 @@
-//! アダプタ取得・コンボボックス更新・現在状態表示・プロファイル一覧 ListView 再構築。
+//! アダプタ非同期取得・コンボボックス更新・現在状態表示・仮想 ListView (`LVS_OWNERDATA`) 更新。
+
+use std::sync::mpsc;
 
 use netprofile_lib::net::{NetworkBackend, WindowsNetworkBackend};
 
 use super::super::ffi::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, InvalidateRect, LVIF_STATE,
-    LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE,
-    LVM_INSERTITEMW, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, MB_ICONERROR, SendMessageW, WM_SETREDRAW,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, InvalidateRect, LPARAM, LVIF_STATE,
+    LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_ENSUREVISIBLE, LVM_SETITEMCOUNT,
+    LVM_SETITEMSTATE, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL, MB_ICONERROR, NMLVDISPINFOW,
+    PostMessageW, SendMessageW, WM_APP_ADAPTERS_LOADED,
 };
 use super::super::helpers::{set_window_text, to_wide};
-use super::super::state::{AppState, PendingModal, show_pending_modal, with_state, with_state_mut};
+use super::super::state::{
+    AdapterLoadEvent, AppState, PendingModal, show_pending_modal, with_state, with_state_mut,
+};
 
-/// ネットワークアダプタ一覧を再取得してコンボボックス・現在情報表示を更新する。
+/// ネットワークアダプタ一覧をバックグラウンドスレッドで非同期取得する。
 pub fn refresh_adapters(announce: bool) {
     refresh_adapters_with_options(announce, true);
 }
 
-/// 適用・復元完了後に、ステータスバー左ペインの完了要約を維持したままアダプタ表示を更新する。
+/// 適用・復元完了後に、ステータスバー左ペインの完了要約を維持したままアダプタ表示を非同期更新する。
 pub fn refresh_adapters_preserving_status() {
     refresh_adapters_with_options(false, false);
 }
 
 fn refresh_adapters_with_options(announce: bool, update_status: bool) {
-    let Some(show_all) = with_state(|s| {
-        if s.is_busy {
-            None
-        } else {
-            Some(s.config.show_all_adapters)
+    let prep = with_state_mut(|s| {
+        if s.is_busy || s.adapter_loading {
+            return None;
         }
+        let (tx, rx) = mpsc::channel::<AdapterLoadEvent>();
+        s.adapter_loading = true;
+        s.adapter_rx = Some(rx);
+        if update_status {
+            s.set_status("ネットワークアダプタを読み込み中...", false);
+        }
+        Some((s.hwnd_main, s.config.show_all_adapters, tx))
     })
-    .flatten() else {
+    .flatten();
+
+    let Some((hwnd, show_all, tx)) = prep else {
         return;
     };
-    let backend = WindowsNetworkBackend;
-    let res = backend.list_adapters(show_all);
 
-    let modal = with_state_mut(|state| match res {
-        Ok(adapters) => {
-            let prev_guid = state
-                .selected_adapter()
-                .map(|a| a.adapter_guid.clone())
-                .or_else(|| state.config.last_adapter_guid.clone());
-
-            state.adapters = adapters;
-            rebuild_adapter_combo(state, prev_guid.as_deref());
-            refresh_current_adapter_view_with_status(state, announce, update_status);
-            let select_idx = state.selected_profile_index().or({
-                if state.store.profiles.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                }
-            });
-            rebuild_profile_list(state, select_idx);
-            state.sync_controls_and_menu();
-            None
+    std::thread::spawn(move || {
+        let backend = WindowsNetworkBackend;
+        let result = backend.list_adapters(show_all).map_err(|e| e.to_string());
+        let _ = tx.send(AdapterLoadEvent {
+            result,
+            announce,
+            update_status,
+        });
+        // SAFETY: メインウィンドウへ非同期読込完了通知をポストする。
+        unsafe {
+            PostMessageW(hwnd, WM_APP_ADAPTERS_LOADED, 0, 0);
         }
-        Err(e) => {
-            let msg = format!("ネットワークアダプタの取得に失敗しました: {e}");
-            state.set_status(&msg, true);
-            Some(PendingModal::Message {
-                hwnd: state.hwnd_main,
-                title: "エラー".to_string(),
-                body: msg,
-                flags: MB_ICONERROR,
-            })
+    });
+}
+
+/// バックグラウンドアダプタ列挙の完了イベントを回収して UI へ反映する。
+pub fn drain_adapter_load_events() {
+    let ev = with_state_mut(|s| s.adapter_rx.as_ref().and_then(|rx| rx.try_recv().ok())).flatten();
+    let Some(event) = ev else {
+        return;
+    };
+
+    let modal = with_state_mut(|state| {
+        state.adapter_loading = false;
+        state.adapter_rx = None;
+        match event.result {
+            Ok(adapters) => {
+                let prev_guid = state
+                    .selected_adapter()
+                    .map(|a| a.adapter_guid.clone())
+                    .or_else(|| state.config.last_adapter_guid.clone());
+
+                state.adapters = adapters;
+                rebuild_adapter_combo(state, prev_guid.as_deref());
+                refresh_current_adapter_view_with_status(
+                    state,
+                    event.announce,
+                    event.update_status,
+                );
+                let select_idx = state.selected_profile_index().or({
+                    if state.store.profiles.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    }
+                });
+                rebuild_profile_list(state, select_idx);
+                state.sync_controls_and_menu();
+                None
+            }
+            Err(e) => {
+                let msg = format!("ネットワークアダプタの取得に失敗しました: {e}");
+                state.set_status(&msg, true);
+                Some(PendingModal::Message {
+                    hwnd: state.hwnd_main,
+                    title: "エラー".to_string(),
+                    body: msg,
+                    flags: MB_ICONERROR,
+                })
+            }
         }
     })
     .flatten();
@@ -109,7 +149,7 @@ fn rebuild_adapter_combo(state: &mut AppState, prefer_guid: Option<&str>) {
     }
 }
 
-/// コンボボックス選択変更時のハンドラ。
+/// コンボボックス選択変更時のハンドラ（設定保存は 300ms デバウンス）。
 pub fn on_adapter_combo_changed() {
     with_state_mut(|state| {
         // SAFETY: 現在選択中インデックス取得。
@@ -118,7 +158,7 @@ pub fn on_adapter_combo_changed() {
             state.selected_adapter_idx = Some(sel as usize);
             state.config.last_adapter_guid =
                 Some(state.adapters[sel as usize].adapter_guid.clone());
-            state.save_config_silently();
+            state.schedule_config_save_debounced();
             refresh_current_adapter_view(state, true);
             state.sync_controls_and_menu();
         }
@@ -165,56 +205,23 @@ fn refresh_current_adapter_view_with_status(
     }
 }
 
-/// プロファイル一覧 ListView を再構築し、指定行を選択・フォーカス維持する。
+/// 仮想 ListView (`LVS_OWNERDATA`) の件数・選択行・再描画を更新する。
 pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
     let hwnd = state.hwnd_list_profiles;
     if hwnd == 0 {
         return;
     }
-    // SAFETY: WM_SETREDRAW で再描画を抑止して ListView 全消去・行挿入・選択設定を行い、完了後に再描画する。
+    let count = state.store.profiles.len();
+    // SAFETY: 仮想リスト件数更新＋選択行設定＋非同期再描画予約。
     unsafe {
-        SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
-        SendMessageW(hwnd, LVM_DELETEALLITEMS, 0, 0);
-        for (i, prof) in state.store.profiles.iter().enumerate() {
-            let mut name_w = to_wide(&prof.name);
-            let mut item = LVITEMW {
-                mask: LVIF_TEXT,
-                i_item: i as i32,
-                i_sub_item: 0,
-                psz_text: name_w.as_mut_ptr(),
-                ..Default::default()
-            };
-            SendMessageW(hwnd, LVM_INSERTITEMW, 0, (&raw mut item) as isize);
-
-            let adapter_col = match &prof.preferred_adapter_guid {
-                Some(g) => state
-                    .adapters
-                    .iter()
-                    .find(|a| a.adapter_guid.eq_ignore_ascii_case(g))
-                    .map(|a| a.friendly_name.clone())
-                    .unwrap_or_else(|| g.clone()),
-                None => "(選択中アダプタ)".to_string(),
-            };
-            for (sub, text) in [
-                (1, prof.ipv4.summary()),
-                (2, prof.ipv6.summary()),
-                (3, adapter_col),
-                (4, prof.memo.clone()),
-            ] {
-                let mut sub_w = to_wide(&text);
-                let mut sub_item = LVITEMW {
-                    mask: LVIF_TEXT,
-                    i_item: i as i32,
-                    i_sub_item: sub,
-                    psz_text: sub_w.as_mut_ptr(),
-                    ..Default::default()
-                };
-                SendMessageW(hwnd, LVM_SETITEMTEXTW, i, (&raw mut sub_item) as isize);
-            }
-        }
-
+        SendMessageW(
+            hwnd,
+            LVM_SETITEMCOUNT,
+            count,
+            LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL,
+        );
         if let Some(sel) = select_idx
-            && sel < state.store.profiles.len()
+            && sel < count
         {
             let mut st = LVITEMW {
                 mask: LVIF_STATE,
@@ -225,7 +232,59 @@ pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
             SendMessageW(hwnd, LVM_SETITEMSTATE, sel, (&raw mut st) as isize);
             SendMessageW(hwnd, LVM_ENSUREVISIBLE, sel, 0);
         }
-        SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
-        InvalidateRect(hwnd, std::ptr::null(), 0);
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+    }
+}
+
+/// 仮想 ListView の `LVN_GETDISPINFOW` 通知に対し、対象行・列の表示文字列を書き込む。
+pub fn fill_listview_dispinfo(lparam: LPARAM) {
+    if lparam == 0 {
+        return;
+    }
+    // SAFETY: LVN_GETDISPINFOW の lparam は NMLVDISPINFOW ポインタ。
+    let disp = unsafe { &mut *(lparam as *mut NMLVDISPINFOW) };
+    if (disp.item.mask & LVIF_TEXT) == 0
+        || disp.item.psz_text.is_null()
+        || disp.item.cch_text_max <= 0
+    {
+        return;
+    }
+    let row = disp.item.i_item;
+    let col = disp.item.i_sub_item;
+    if row < 0 {
+        return;
+    }
+    let text = with_state(|state| {
+        let prof = state.store.profiles.get(row as usize)?;
+        let s = match col {
+            0 => prof.name.clone(),
+            1 => prof.ipv4.summary(),
+            2 => prof.ipv6.summary(),
+            3 => match &prof.preferred_adapter_guid {
+                Some(g) => state
+                    .adapters
+                    .iter()
+                    .find(|a| a.adapter_guid.eq_ignore_ascii_case(g))
+                    .map(|a| a.friendly_name.clone())
+                    .unwrap_or_else(|| g.clone()),
+                None => "(選択中アダプタ)".to_string(),
+            },
+            4 => prof.memo.clone(),
+            _ => String::new(),
+        };
+        Some(s)
+    })
+    .flatten()
+    .unwrap_or_default();
+
+    let max_chars = (disp.item.cch_text_max as usize).saturating_sub(1);
+    let mut written = 0usize;
+    // SAFETY: cch_text_max 範囲内に UTF-16 と NUL 終端を書き込む。
+    unsafe {
+        for u in text.encode_utf16().take(max_chars) {
+            *disp.item.psz_text.add(written) = u;
+            written += 1;
+        }
+        *disp.item.psz_text.add(written) = 0;
     }
 }

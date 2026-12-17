@@ -13,6 +13,7 @@ pub type HDC = isize;
 pub type HGDIOBJ = isize;
 pub type HGLOBAL = isize;
 pub type HANDLE = isize;
+pub type HIMC = isize;
 pub type WPARAM = usize;
 pub type LPARAM = isize;
 pub type LRESULT = isize;
@@ -23,3 +24,5 @@ pub type ATOM = u16;
 pub type COLORREF = u32;
 
 pub type WNDPROC = Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>;
+pub type SUBCLASSPROC =
+    Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM, usize, usize) -> LRESULT>;

@@ -1,11 +1,16 @@
 //! 汎用 Win32 UI ヘルパー（UTF-16 変換・DPI 計算・テキスト測定・MessageBox・クリップボード・シェル起動）。
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use super::super::ffi::{
-    CF_UNICODETEXT, CloseClipboard, EmptyClipboard, GMEM_MOVEABLE, GetDC, GetDpiForWindow,
-    GetTextExtentPoint32W, GetWindowTextLengthW, GetWindowTextW, GlobalAlloc, GlobalFree,
-    GlobalLock, GlobalUnlock, HFONT, HWND, IDYES, IsUserAnAdmin, MB_DEFBUTTON2, MB_ICONQUESTION,
-    MB_YESNO, MessageBoxW, OpenClipboard, ReleaseDC, SIZE, SW_SHOWNORMAL, SelectObject,
-    SetClipboardData, SetWindowTextW, ShellExecuteW, UINT,
+    CF_UNICODETEXT, CloseClipboard, DefSubclassProc, EmptyClipboard, GMEM_MOVEABLE, GetDC,
+    GetDpiForWindow, GetKeyState, GetNextDlgTabItem, GetParent, GetTextExtentPoint32W,
+    GetWindowTextLengthW, GetWindowTextW, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, HFONT,
+    HWND, IDYES, IsUserAnAdmin, LPARAM, LRESULT, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONQUESTION,
+    MB_YESNOCANCEL, MessageBoxW, OpenClipboard, ReleaseDC, RemoveWindowSubclass, SIZE,
+    SW_SHOWNORMAL, SelectObject, SetClipboardData, SetFocus, SetWindowSubclass, SetWindowTextW,
+    ShellExecuteW, UINT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_TAB, WM_CHAR, WM_KEYDOWN, WM_NCDESTROY,
+    WPARAM,
 };
 
 pub fn to_wide(s: &str) -> Vec<u16> {
@@ -15,6 +20,11 @@ pub fn to_wide(s: &str) -> Vec<u16> {
 pub fn scale_dpi(px_at_96: i32, dpi: u32) -> i32 {
     let d = if dpi == 0 { 96 } else { dpi } as i64;
     ((px_at_96 as i64 * d + 48) / 96) as i32
+}
+
+pub fn unscale_dpi(px_at_dpi: i32, dpi: u32) -> i32 {
+    let d = if dpi == 0 { 96 } else { dpi } as i64;
+    ((px_at_dpi as i64 * 96 + d / 2) / d) as i32
 }
 
 pub fn get_window_dpi(hwnd: HWND) -> u32 {
@@ -102,7 +112,7 @@ pub fn ask_confirm_default_no(hwnd: HWND, title: &str, body: &str) -> bool {
         hwnd,
         title,
         body,
-        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
     ) == IDYES
 }
 
@@ -175,7 +185,7 @@ pub fn open_with_shell(hwnd: HWND, target: &str) {
     let op = to_wide("open");
     let f = to_wide(target);
     // SAFETY: 検証済みローカルフォルダパスまたは固定 HTTPS URL を開く。
-    unsafe {
+    let ret = unsafe {
         ShellExecuteW(
             hwnd,
             op.as_ptr(),
@@ -183,6 +193,78 @@ pub fn open_with_shell(hwnd: HWND, target: &str) {
             std::ptr::null(),
             std::ptr::null(),
             SW_SHOWNORMAL,
+        )
+    };
+    if ret <= 32 {
+        show_message_box(
+            hwnd,
+            "起動エラー",
+            &format!(
+                "対象を開けませんでした:\r\n{target}\r\n\r\n既定のアプリまたは対象フォルダが存在するか確認してください。"
+            ),
+            MB_ICONERROR,
+        );
+    }
+}
+
+const READONLY_EDIT_TAB_SUBCLASS_ID: usize = 0x4E50_0001;
+
+unsafe extern "system" fn readonly_multiline_edit_subclass_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    u_id_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    let res = catch_unwind(AssertUnwindSafe(|| unsafe {
+        match msg {
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(
+                    hwnd,
+                    Some(readonly_multiline_edit_subclass_proc),
+                    u_id_subclass,
+                );
+            }
+            WM_KEYDOWN if wparam == VK_TAB => {
+                if GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 {
+                    let is_shift = GetKeyState(VK_SHIFT) < 0;
+                    let parent = GetParent(hwnd);
+                    if parent != 0 {
+                        let next = GetNextDlgTabItem(parent, hwnd, if is_shift { 1 } else { 0 });
+                        if next != 0 && next != hwnd {
+                            SetFocus(next);
+                        }
+                    }
+                    return 0;
+                }
+            }
+            WM_CHAR if wparam == 0x09 || wparam == 0x01 => {
+                // Tab 文字混入と Ctrl+A ビープ音を抑止する。
+                return 0;
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }));
+    match res {
+        Ok(r) => r,
+        Err(_) => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// 複数行読み取り専用 EDIT（`ES_MULTILINE | ES_READONLY`）で `Tab` / `Shift+Tab` 脱出と `WM_CHAR(0x09)` 抑止を有効化する。
+pub fn install_readonly_multiline_tab_subclass(hwnd_edit: HWND) {
+    if hwnd_edit == 0 {
+        return;
+    }
+    // SAFETY: ComCtl32 サブクラスを登録し、WM_NCDESTROY で自動解除する。
+    unsafe {
+        SetWindowSubclass(
+            hwnd_edit,
+            Some(readonly_multiline_edit_subclass_proc),
+            READONLY_EDIT_TAB_SUBCLASS_ID,
+            0,
         );
     }
 }

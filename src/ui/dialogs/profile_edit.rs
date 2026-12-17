@@ -14,7 +14,7 @@ use super::super::ffi::{
     BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
     CBS_HASSTRINGS, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETSEL, ES_AUTOHSCROLL, ES_LEFT,
     EnableWindow, GetFocus, HFONT, HWND, IDCANCEL, IDOK, SS_LEFT, SS_NOPREFIX, SendMessageW,
-    SetFocus, WS_BORDER, WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
+    SetFocus, WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
 };
 use super::super::helpers::{get_window_dpi, get_window_text, scale_dpi, set_window_text, to_wide};
 use super::modal::{
@@ -41,13 +41,27 @@ const IDC_ED_V6_DNS1: u16 = 4025;
 const IDC_ED_V6_DNS2: u16 = 4026;
 const IDC_ED_BTN_IMPORT_CUR: u16 = 4030;
 
-const PROFILE_EDIT_ACCEL_LABELS: [&str; 6] = [
+const PROFILE_EDIT_ACCEL_LABELS: [&str; 20] = [
     "プロファイル名(&N):",
     "対象アダプタ(&A):",
     "メモ(&M):",
     "現在設定を取り込む(&G)",
     "保存(&S)",
     "キャンセル(&C)",
+    "IPv4 モード(&4):",
+    "IPv4 アドレス(&I):",
+    "サブネットマスク(&K):",
+    "ゲートウェイ(&W):",
+    "DNS モード(&D):",
+    "優先 DNS(&1):",
+    "代替 DNS(&2):",
+    "IPv6 モード(&6):",
+    "IPv6 アドレス(&V):",
+    "プレフィックス長(&P):",
+    "ゲートウェイ(&Y):",
+    "DNSv6 モード(&E):",
+    "優先 DNSv6(&3):",
+    "代替 DNSv6(&5):",
 ];
 
 fn find_missing_adapter_guid(
@@ -173,6 +187,7 @@ struct ProfileEditHandler<'a> {
     h_v4_dns_mode: HWND,
     h_v4_dns1: HWND,
     h_v4_dns2: HWND,
+    h_v4_dns_hint: HWND,
     h_v6_mode: HWND,
     h_v6_addr: HWND,
     h_v6_prefix: HWND,
@@ -198,11 +213,17 @@ impl ProfileEditHandler<'_> {
                 );
             }
             if announce_correction {
+                set_window_text(
+                    self.h_v4_dns_hint,
+                    "※固定IPのためDNSを手動へ自動変更しました",
+                );
                 notify_screen_reader(
                     dlg,
                     "IPv4 固定設定のため DNS モードを手動指定へ変更しました。",
                 );
             }
+        } else if announce_correction {
+            set_window_text(self.h_v4_dns_hint, "※固定IP時はDNS自動不可");
         }
         let v4_dns_manual = index_to_dns_mode(get_combo_sel(self.h_v4_dns_mode)) == DnsMode::Manual;
 
@@ -585,8 +606,8 @@ impl DialogBuilder {
         })
     }
 
-    fn label(&self, text: &str, style: u32, x: i32, y: i32, w: i32) {
-        self.ctrl("STATIC", text, style, 0, 0, (x, y, w, 22));
+    fn label(&self, text: &str, style: u32, x: i32, y: i32, w: i32) -> HWND {
+        self.ctrl("STATIC", text, style, 0, 0, (x, y, w, 22))
     }
 
     fn edit(&self, id: u16, extra_style: u32, x: i32, y: i32, w: i32, h: i32) -> HWND {
@@ -627,8 +648,8 @@ impl DialogBuilder {
         edit_col: (i32, i32),
         y: i32,
     ) -> HWND {
-        self.label(label, SS_LEFT | SS_NOPREFIX, lbl_col.0, y + 4, lbl_col.1);
-        self.edit(id, 0, edit_col.0, y, edit_col.1, 24)
+        self.label(label, SS_LEFT, lbl_col.0, y + 4, lbl_col.1);
+        self.edit(id, 0, edit_col.0, y, edit_col.1, 26)
     }
 }
 
@@ -638,7 +659,7 @@ fn build_basic_section(
     missing_adapter_guid: Option<&str>,
 ) -> (HWND, HWND, HWND) {
     b.label(PROFILE_EDIT_ACCEL_LABELS[0], SS_LEFT, 14, 16, 130);
-    let h_name = b.edit(IDC_ED_NAME, WS_BORDER, 150, 12, 516, 26);
+    let h_name = b.edit(IDC_ED_NAME, 0, 150, 12, 516, 26);
     configure_edit(h_name, 64, "例: 自宅 / 職場LAN");
 
     b.label(PROFILE_EDIT_ACCEL_LABELS[1], SS_LEFT, 14, 48, 130);
@@ -654,7 +675,7 @@ fn build_basic_section(
     add_combo_items(h_adapter, &label_refs, 0);
 
     b.label(PROFILE_EDIT_ACCEL_LABELS[2], SS_LEFT, 14, 80, 130);
-    let h_memo = b.edit(IDC_ED_MEMO, WS_BORDER, 150, 76, 516, 26);
+    let h_memo = b.edit(IDC_ED_MEMO, 0, 150, 76, 516, 26);
     configure_edit(h_memo, 256, "用途や設置場所などのメモ（任意）");
     (h_name, h_adapter, h_memo)
 }
@@ -667,31 +688,44 @@ struct ProtoFields {
     mask_or_prefix: HWND,
     dns2: HWND,
     gw: HWND,
+    hint: HWND,
 }
 
 fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
     b.group("IPv4 設定", 14, 112, 652, 174);
 
     // 左列（IP 設定一式）を Tab 順で連続生成
-    b.label("IPv4 モード:", SS_LEFT | SS_NOPREFIX, 26, 136, 114);
+    b.label(PROFILE_EDIT_ACCEL_LABELS[6], SS_LEFT, 26, 136, 114);
     let mode = b.combo(IDC_ED_V4_MODE, 0, 144, 132, 206, 140);
     add_combo_items(mode, &["変更しない", "DHCP (自動取得)", "固定 IP"], 0);
 
-    let addr = b.labeled_ip_edit("IPv4 アドレス:", IDC_ED_V4_ADDR, (26, 114), (144, 206), 164);
-    configure_edit(addr, 15, "例: 192.168.1.50");
+    let addr = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[7],
+        IDC_ED_V4_ADDR,
+        (26, 114),
+        (144, 206),
+        164,
+    );
+    configure_edit(addr, 32, "例: 192.168.1.50");
     let mask_or_prefix = b.labeled_ip_edit(
-        "サブネットマスク:",
+        PROFILE_EDIT_ACCEL_LABELS[8],
         IDC_ED_V4_MASK,
         (26, 114),
         (144, 206),
         196,
     );
-    configure_edit(mask_or_prefix, 15, "例: 255.255.255.0");
-    let gw = b.labeled_ip_edit("ゲートウェイ:", IDC_ED_V4_GW, (26, 114), (144, 206), 228);
-    configure_edit(gw, 15, "例: 192.168.1.1（任意）");
+    configure_edit(mask_or_prefix, 32, "例: 255.255.255.0");
+    let gw = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[9],
+        IDC_ED_V4_GW,
+        (26, 114),
+        (144, 206),
+        228,
+    );
+    configure_edit(gw, 32, "例: 192.168.1.1（任意）");
 
     // 右列（DNS 設定一式）を Tab 順で連続生成
-    b.label("DNS モード:", SS_LEFT | SS_NOPREFIX, 366, 136, 86);
+    b.label(PROFILE_EDIT_ACCEL_LABELS[10], SS_LEFT, 366, 136, 86);
     let dns_mode = b.combo(IDC_ED_V4_DNS_MODE, 0, 454, 132, 200, 140);
     add_combo_items(
         dns_mode,
@@ -699,11 +733,23 @@ fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
         0,
     );
 
-    let dns1 = b.labeled_ip_edit("優先 DNS:", IDC_ED_V4_DNS1, (366, 86), (454, 200), 164);
-    configure_edit(dns1, 15, "例: 1.1.1.1");
-    let dns2 = b.labeled_ip_edit("代替 DNS:", IDC_ED_V4_DNS2, (366, 86), (454, 200), 196);
-    configure_edit(dns2, 15, "例: 8.8.8.8（任意）");
-    b.label(
+    let dns1 = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[11],
+        IDC_ED_V4_DNS1,
+        (366, 86),
+        (454, 200),
+        164,
+    );
+    configure_edit(dns1, 32, "例: 1.1.1.1");
+    let dns2 = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[12],
+        IDC_ED_V4_DNS2,
+        (366, 86),
+        (454, 200),
+        196,
+    );
+    configure_edit(dns2, 32, "例: 8.8.8.8（任意）");
+    let hint = b.label(
         "※固定IP時はDNS自動不可",
         SS_LEFT | SS_NOPREFIX,
         366,
@@ -719,6 +765,7 @@ fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
         mask_or_prefix,
         dns2,
         gw,
+        hint,
     }
 }
 
@@ -726,33 +773,57 @@ fn build_ipv6_section(b: &DialogBuilder) -> ProtoFields {
     b.group("IPv6 設定", 14, 296, 652, 174);
 
     // 左列（IPv6 設定一式）を Tab 順で連続生成
-    b.label("IPv6 モード:", SS_LEFT | SS_NOPREFIX, 26, 320, 114);
+    b.label(PROFILE_EDIT_ACCEL_LABELS[13], SS_LEFT, 26, 320, 114);
     let mode = b.combo(IDC_ED_V6_MODE, 0, 144, 316, 206, 140);
     add_combo_items(mode, &["変更しない", "自動 (SLAAC/DHCPv6)", "固定 IP"], 0);
 
-    let addr = b.labeled_ip_edit("IPv6 アドレス:", IDC_ED_V6_ADDR, (26, 114), (144, 206), 348);
+    let addr = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[14],
+        IDC_ED_V6_ADDR,
+        (26, 114),
+        (144, 206),
+        348,
+    );
     configure_edit(addr, 45, "例: 2001:db8::50");
     let mask_or_prefix = b.labeled_ip_edit(
-        "プレフィックス長:",
+        PROFILE_EDIT_ACCEL_LABELS[15],
         IDC_ED_V6_PREFIX,
         (26, 114),
         (144, 206),
         380,
     );
     configure_edit(mask_or_prefix, 3, "例: 64");
-    let gw = b.labeled_ip_edit("ゲートウェイ:", IDC_ED_V6_GW, (26, 114), (144, 206), 412);
+    let gw = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[16],
+        IDC_ED_V6_GW,
+        (26, 114),
+        (144, 206),
+        412,
+    );
     configure_edit(gw, 45, "例: fe80::1（任意）");
 
     // 右列（DNSv6 設定一式）を Tab 順で連続生成
-    b.label("DNSv6 モード:", SS_LEFT | SS_NOPREFIX, 366, 320, 86);
+    b.label(PROFILE_EDIT_ACCEL_LABELS[17], SS_LEFT, 366, 320, 86);
     let dns_mode = b.combo(IDC_ED_V6_DNS_MODE, 0, 454, 316, 200, 140);
     add_combo_items(dns_mode, &["変更しない", "自動取得", "手動指定"], 0);
 
-    let dns1 = b.labeled_ip_edit("優先 DNSv6:", IDC_ED_V6_DNS1, (366, 86), (454, 200), 348);
+    let dns1 = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[18],
+        IDC_ED_V6_DNS1,
+        (366, 86),
+        (454, 200),
+        348,
+    );
     configure_edit(dns1, 45, "例: 2606:4700:4700::1111");
-    let dns2 = b.labeled_ip_edit("代替 DNSv6:", IDC_ED_V6_DNS2, (366, 86), (454, 200), 380);
+    let dns2 = b.labeled_ip_edit(
+        PROFILE_EDIT_ACCEL_LABELS[19],
+        IDC_ED_V6_DNS2,
+        (366, 86),
+        (454, 200),
+        380,
+    );
     configure_edit(dns2, 45, "例: 2001:4860:4860::8888（任意）");
-    b.label(
+    let hint = b.label(
         "※固定IPv6時はRA無効化",
         SS_LEFT | SS_NOPREFIX,
         366,
@@ -768,6 +839,7 @@ fn build_ipv6_section(b: &DialogBuilder) -> ProtoFields {
         mask_or_prefix,
         dns2,
         gw,
+        hint,
     }
 }
 
@@ -839,6 +911,7 @@ pub fn prompt_edit_profile(
         h_v4_dns_mode: v4.dns_mode,
         h_v4_dns1: v4.dns1,
         h_v4_dns2: v4.dns2,
+        h_v4_dns_hint: v4.hint,
         h_v6_mode: v6.mode,
         h_v6_addr: v6.addr,
         h_v6_prefix: v6.mask_or_prefix,

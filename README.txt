@@ -1,5 +1,5 @@
 ======================================================================
-  NetProfile (netprofile.exe / netprofile-apply.exe) v0.2.0
+  NetProfile (netprofile.exe / netprofile-apply.exe) v0.3.0
   作成者: NRO / Antigravity
   ライセンス: MIT License (同梱の LICENSE を参照)
   対象 OS: Windows 10 / Windows 11 (x64)
@@ -23,7 +23,7 @@
     - netprofile.exe（UI 本体）: 標準ユーザー権限で動作
     - netprofile-apply.exe（設定適用ワーカー）: 管理者権限（UAC）
   - 実行ファイル実測サイズ:
-    - netprofile.exe: 568,832 バイト（約 556 KB）
+    - netprofile.exe: 609,280 バイト（約 595 KB）
     - netprofile-apply.exe: 476,672 バイト（約 465 KB）
   - 依存ランタイム: なし（CRT 静的リンクにより単体動作）
   - 対応スクリーンリーダー: NVDA、PC-Talker、Windows ナレーター等

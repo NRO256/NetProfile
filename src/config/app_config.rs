@@ -10,6 +10,8 @@ use crate::validation::validate_adapter_guid;
 /// アプリケーション設定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
     pub window_width: i32,
     pub window_height: i32,
     pub window_maximized: bool,
@@ -23,6 +25,8 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            window_x: None,
+            window_y: None,
             window_width: 960,
             window_height: 680,
             window_maximized: false,
@@ -40,6 +44,20 @@ impl AppConfig {
         let mut cfg = Self::default();
         for (key, val) in iter_key_values(content) {
             match key.as_str() {
+                "window_x" => {
+                    if let Ok(x) = val.parse::<i32>()
+                        && (-32768..=32767).contains(&x)
+                    {
+                        cfg.window_x = Some(x);
+                    }
+                }
+                "window_y" => {
+                    if let Ok(y) = val.parse::<i32>()
+                        && (-32768..=32767).contains(&y)
+                    {
+                        cfg.window_y = Some(y);
+                    }
+                }
                 "window_width" => {
                     if let Ok(w) = val.parse::<i32>()
                         && (780..=7680).contains(&w)
@@ -92,6 +110,12 @@ impl AppConfig {
 
     pub fn serialize(&self) -> String {
         let mut out = String::from("# NetProfile Application Configuration\r\n[Settings]\r\n");
+        if let Some(x) = self.window_x {
+            out.push_str(&format!("window_x={x}\r\n"));
+        }
+        if let Some(y) = self.window_y {
+            out.push_str(&format!("window_y={y}\r\n"));
+        }
         out.push_str(&format!("window_width={}\r\n", self.window_width));
         out.push_str(&format!("window_height={}\r\n", self.window_height));
         out.push_str(&format!("window_maximized={}\r\n", self.window_maximized));
@@ -132,6 +156,8 @@ mod tests {
     #[test]
     fn test_app_config_roundtrip_and_bounds() {
         let cfg = AppConfig {
+            window_x: Some(-1200),
+            window_y: Some(80),
             window_width: 1120,
             window_height: 760,
             window_maximized: true,

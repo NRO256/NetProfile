@@ -4,20 +4,30 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use super::super::ffi::{
-    AdjustWindowRectExForDpi, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL,
-    COLOR_BTNFACE, COLOR_WINDOWTEXT, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DC_HASDEFID,
-    DM_GETDEFID, DefWindowProcW, DestroyWindow, DispatchMessageW, EM_SETSEL, EnableWindow,
-    GWLP_USERDATA, GetClassNameW, GetFocus, GetKeyState, GetMessageW, GetModuleHandleW,
-    GetMonitorInfoW, GetWindowLongPtrW, GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL, IDOK,
-    IsDialogMessageW, IsWindow, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, PostQuitMessage, RECT,
-    RegisterClassExW, SW_SHOW, SendMessageW, SetBkMode, SetFocus, SetForegroundWindow,
-    SetTextColor, SetWindowLongPtrW, ShowWindow, TRANSPARENT, TranslateMessage, UINT, VK_CONTROL,
-    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_KEYDOWN,
-    WM_SETFONT, WNDCLASSEXW, WPARAM, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_POPUP,
-    WS_SYSMENU, WS_VISIBLE,
+    AdjustWindowRectExForDpi, BOOL, BS_GROUPBOX, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE,
+    CB_SETCURSEL, COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DC_HASDEFID, DM_GETDEFID,
+    DefWindowProcW, DeleteObject, DestroyWindow, DispatchMessageW, EM_SETSEL, EnableWindow,
+    EnumChildWindows, GCS_COMPSTR, GWLP_USERDATA, GetClassNameW, GetFocus, GetKeyState,
+    GetMessageW, GetModuleHandleW, GetMonitorInfoW, GetWindowLongPtrW, GetWindowRect, HFONT, HWND,
+    IDC_ARROW, IDCANCEL, IDOK, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+    InvalidateRect, IsDialogMessageW, IsWindow, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, MoveWindow, POINT,
+    PostQuitMessage, RECT, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, ScreenToClient,
+    SendMessageW, SetFocus, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, UINT, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_PROCESSKEY, VK_RETURN, VK_SHIFT,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    WM_SETFONT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WPARAM, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
 };
-use super::super::helpers::{ask_confirm_default_no, scale_dpi, show_message_box, to_wide};
+use super::super::helpers::{
+    ask_confirm_default_no, get_window_dpi, scale_dpi, show_message_box, to_wide,
+};
+use super::super::theme::{
+    apply_control_theme, apply_groupbox_theme, apply_window_dark_titlebar, apply_window_icons,
+    create_ui_font, handle_theme_ctlcolor, handle_theme_erase_bkgnd, load_app_icons,
+    refresh_theme_snapshot,
+};
 
 const MODAL_CLASS_NAME: &str = "NetProfileModalDialogClass";
 
@@ -26,6 +36,7 @@ static MODAL_CLASS_REG: OnceLock<()> = OnceLock::new();
 fn ensure_modal_class_registered() {
     MODAL_CLASS_REG.get_or_init(|| {
         let cls = to_wide(MODAL_CLASS_NAME);
+        let (big, small) = load_app_icons();
         // SAFETY: 共通モーダルクラスを 1 回のみ登録する。
         unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());
@@ -36,12 +47,12 @@ fn ensure_modal_class_registered() {
                 cb_cls_extra: 0,
                 cb_wnd_extra: 0,
                 h_instance: hinst,
-                h_icon: 0,
+                h_icon: big,
                 h_cursor: LoadCursorW(0, IDC_ARROW as *const u16),
                 hbr_background: (COLOR_BTNFACE + 1) as isize,
                 lpsz_menu_name: std::ptr::null(),
                 lpsz_class_name: cls.as_ptr(),
-                h_icon_sm: 0,
+                h_icon_sm: small,
             };
             RegisterClassExW(&raw const wc);
         }
@@ -76,6 +87,51 @@ pub(super) const fn default_button_def_id(id: i32) -> LRESULT {
 
 struct ModalBox<'a> {
     handler: &'a mut dyn ModalHandler,
+    dpi: u32,
+    owned_font: HFONT,
+}
+
+struct ChildRescaleCtx {
+    parent: HWND,
+    old_dpi: u32,
+    new_dpi: u32,
+    new_font: HFONT,
+}
+
+unsafe extern "system" fn rescale_child_enum_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    if lparam == 0 {
+        return 0;
+    }
+    // SAFETY: EnumChildWindows から同期的に呼ばれ、ctx は呼び出し元のスタック上にある。
+    unsafe {
+        let ctx = &*(lparam as *const ChildRescaleCtx);
+        let mut rc = RECT::default();
+        if GetWindowRect(child, &raw mut rc) != 0 {
+            let mut tl = POINT {
+                x: rc.left,
+                y: rc.top,
+            };
+            let mut br = POINT {
+                x: rc.right,
+                y: rc.bottom,
+            };
+            ScreenToClient(ctx.parent, &raw mut tl);
+            ScreenToClient(ctx.parent, &raw mut br);
+            let rescale = |v: i32| -> i32 {
+                ((v as i64 * ctx.new_dpi as i64 + (ctx.old_dpi as i64 / 2))
+                    / ctx.old_dpi.max(1) as i64) as i32
+            };
+            let nx = rescale(tl.x);
+            let ny = rescale(tl.y);
+            let nw = rescale(br.x - tl.x).max(16);
+            let nh = rescale(br.y - tl.y).max(16);
+            MoveWindow(child, nx, ny, nw, nh, 1);
+        }
+        if ctx.new_font != 0 {
+            SendMessageW(child, WM_SETFONT, ctx.new_font as usize, 1);
+        }
+    }
+    1
 }
 
 unsafe extern "system" fn modal_wnd_proc(
@@ -103,11 +159,63 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
             DM_GETDEFID => {
                 return default_button_def_id(IDOK);
             }
-            WM_CTLCOLORSTATIC => {
-                let hdc = wparam as isize;
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, super::super::ffi::GetSysColor(COLOR_WINDOWTEXT));
-                return super::super::ffi::GetSysColorBrush(COLOR_BTNFACE);
+            WM_ERASEBKGND => {
+                if let Some(r) = handle_theme_erase_bkgnd(hwnd, wparam) {
+                    return r;
+                }
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+                let is_ro_edit = msg == WM_CTLCOLORSTATIC
+                    && get_window_class_name(lparam).eq_ignore_ascii_case("Edit");
+                if let Some(r) = handle_theme_ctlcolor(msg, wparam, is_ro_edit) {
+                    return r;
+                }
+            }
+            WM_DPICHANGED => {
+                let new_dpi = (wparam & 0xFFFF) as u32;
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
+                if !ptr.is_null() && new_dpi > 0 {
+                    let old_dpi = (*ptr).dpi.max(96);
+                    (*ptr).dpi = new_dpi;
+                    let new_font = create_ui_font(new_dpi);
+                    let old_owned = (*ptr).owned_font;
+                    if new_font != 0 {
+                        (*ptr).owned_font = new_font;
+                    }
+                    if lparam != 0 {
+                        let rc = &*(lparam as *const RECT);
+                        SetWindowPos(
+                            hwnd,
+                            0,
+                            rc.left,
+                            rc.top,
+                            rc.right - rc.left,
+                            rc.bottom - rc.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    let ctx = ChildRescaleCtx {
+                        parent: hwnd,
+                        old_dpi,
+                        new_dpi,
+                        new_font,
+                    };
+                    EnumChildWindows(
+                        hwnd,
+                        Some(rescale_child_enum_proc),
+                        (&raw const ctx) as isize,
+                    );
+                    if new_font != 0 && old_owned != 0 {
+                        DeleteObject(old_owned);
+                    }
+                    InvalidateRect(hwnd, std::ptr::null(), 1);
+                }
+                return 0;
+            }
+            WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+                refresh_theme_snapshot();
+                apply_window_dark_titlebar(hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 1);
             }
             WM_CLOSE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
@@ -172,7 +280,7 @@ pub(super) fn create_modal_window(
     dpi: u32,
 ) -> HWND {
     ensure_modal_class_registered();
-    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let ex_style = WS_EX_DLGMODALFRAME;
     let mut rc = RECT {
         left: 0,
@@ -183,8 +291,8 @@ pub(super) fn create_modal_window(
     // SAFETY: DPI 考慮の外枠サイズ計算とモニター作業領域内クランプ。
     unsafe {
         AdjustWindowRectExForDpi(&raw mut rc, style, 0, ex_style, dpi);
-        let win_w = rc.right - rc.left;
-        let win_h = rc.bottom - rc.top;
+        let mut win_w = rc.right - rc.left;
+        let mut win_h = rc.bottom - rc.top;
 
         let mut prc = RECT::default();
         GetWindowRect(parent, &raw mut prc);
@@ -198,6 +306,10 @@ pub(super) fn create_modal_window(
         };
         if hmon != 0 && GetMonitorInfoW(hmon, &raw mut mi) != 0 {
             let work = mi.rc_work;
+            let work_w = (work.right - work.left).max(320);
+            let work_h = (work.bottom - work.top).max(240);
+            win_w = win_w.min(work_w);
+            win_h = win_h.min(work_h);
             x = x.clamp(work.left, (work.right - win_w).max(work.left));
             y = y.clamp(work.top, (work.bottom - win_h).max(work.top));
         }
@@ -205,7 +317,7 @@ pub(super) fn create_modal_window(
         let cls = to_wide(MODAL_CLASS_NAME);
         let ttl = to_wide(title);
         let hinst = GetModuleHandleW(std::ptr::null());
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             ex_style,
             cls.as_ptr(),
             ttl.as_ptr(),
@@ -218,7 +330,12 @@ pub(super) fn create_modal_window(
             0,
             hinst,
             std::ptr::null_mut(),
-        )
+        );
+        if hwnd != 0 {
+            apply_window_dark_titlebar(hwnd);
+            apply_window_icons(hwnd);
+        }
+        hwnd
     }
 }
 
@@ -229,7 +346,11 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
     initial_focus: HWND,
     handler: &mut H,
 ) {
-    let mut mbox = ModalBox { handler };
+    let mut mbox = ModalBox {
+        handler,
+        dpi: get_window_dpi(dlg),
+        owned_font: 0,
+    };
     // SAFETY: モーダルループの間だけスタック上の mbox を GWLP_USERDATA へ設定し、破棄前に必ず 0 クリアする。
     unsafe {
         let prev_focus = GetFocus();
@@ -242,6 +363,7 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
 
         let mut msg = MSG::default();
         let mut quit_code: Option<i32> = None;
+        let mut ime_composing = false;
         while !mbox.handler.is_done() {
             let ret = GetMessageW(&raw mut msg, 0, 0, 0);
             if ret == 0 {
@@ -251,8 +373,21 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
             if ret < 0 {
                 break;
             }
+            if msg.message == WM_IME_STARTCOMPOSITION {
+                ime_composing = true;
+            } else if msg.message == WM_IME_ENDCOMPOSITION {
+                ime_composing = false;
+            }
             if msg.message == WM_KEYDOWN {
                 let focus = GetFocus();
+                // IME 変換中の VK_PROCESSKEY および確定 Enter が IDOK 保存へ誤爆するのを防ぐ。
+                if msg.wparam == VK_PROCESSKEY
+                    || (msg.wparam == VK_RETURN && (ime_composing || is_ime_composing(focus)))
+                {
+                    TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                    continue;
+                }
                 let cls = get_window_class_name(focus);
                 if cls.eq_ignore_ascii_case("ComboBox")
                     && (msg.wparam == VK_ESCAPE || msg.wparam == VK_RETURN)
@@ -282,6 +417,9 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
         EnableWindow(parent, 1);
         SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
         DestroyWindow(dlg);
+        if mbox.owned_font != 0 {
+            DeleteObject(mbox.owned_font);
+        }
         SetForegroundWindow(parent);
         if prev_focus != 0 && IsWindow(prev_focus) != 0 {
             SetFocus(prev_focus);
@@ -309,11 +447,18 @@ pub(super) struct ControlSpec<'a> {
 pub(super) fn make_control(spec: &ControlSpec<'_>) -> HWND {
     let cls = to_wide(spec.class);
     let txt = to_wide(spec.text);
-    // SAFETY: 親モーダル上に子コントロールを生成してフォントを設定する。
+    let is_groupbox =
+        spec.class.eq_ignore_ascii_case("BUTTON") && (spec.style & 0x0F) == BS_GROUPBOX;
+    let ex_style = if is_groupbox {
+        spec.ex_style | WS_EX_TRANSPARENT
+    } else {
+        spec.ex_style
+    };
+    // SAFETY: 親モーダル上に子コントロールを生成してフォント・テーマを設定する。
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let hwnd = CreateWindowExW(
-            spec.ex_style,
+            ex_style,
             cls.as_ptr(),
             txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | spec.style,
@@ -326,8 +471,15 @@ pub(super) fn make_control(spec: &ControlSpec<'_>) -> HWND {
             hinst,
             std::ptr::null_mut(),
         );
-        if hwnd != 0 && spec.font != 0 {
-            SendMessageW(hwnd, WM_SETFONT, spec.font as usize, 0);
+        if hwnd != 0 {
+            if spec.font != 0 {
+                SendMessageW(hwnd, WM_SETFONT, spec.font as usize, 0);
+            }
+            if is_groupbox {
+                apply_groupbox_theme(hwnd);
+            } else if !spec.class.eq_ignore_ascii_case("STATIC") {
+                apply_control_theme(hwnd);
+            }
         }
         hwnd
     }
@@ -348,6 +500,22 @@ pub(super) fn get_combo_sel(hwnd: HWND) -> usize {
     // SAFETY: ComboBox の現在選択インデックス取得。
     let v = unsafe { SendMessageW(hwnd, CB_GETCURSEL, 0, 0) };
     if v < 0 { 0 } else { v as usize }
+}
+
+fn is_ime_composing(hwnd: HWND) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: IME コンテキストから変換中文字列長を確認し直ちに解放する。
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if himc == 0 {
+            return false;
+        }
+        let len = ImmGetCompositionStringW(himc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+        ImmReleaseContext(hwnd, himc);
+        len > 0
+    }
 }
 
 fn get_window_class_name(hwnd: HWND) -> String {

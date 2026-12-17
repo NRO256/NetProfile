@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use netprofile_lib::config::SnapshotStore;
+use netprofile_lib::config::{SnapshotStore, write_error_log};
 use netprofile_lib::model::{ApplyTask, NetworkAdapterInfo, NetworkProfile};
 use netprofile_lib::net::ipc::{encode_apply_args, encode_restore_args};
 
@@ -188,6 +188,8 @@ fn launch_worker_async(hwnd: HWND, op: WorkerOperationKind, args: Vec<String>, s
         s.is_busy = true;
         s.active_operation = Some(op);
         s.worker_rx = Some(rx);
+        s.set_progress_visible(true, 0, 5);
+        super::super::layout::relayout(s);
         s.set_status(&start_msg, true);
         s.sync_controls_and_menu();
     });
@@ -223,6 +225,11 @@ pub fn drain_worker_events() {
         match event {
             WorkerUiEvent::Progress(prog) => {
                 with_state_mut(|s| {
+                    s.set_progress_visible(
+                        true,
+                        prog.step_index as i32,
+                        prog.total_steps.max(1) as i32,
+                    );
                     let msg = format!(
                         "[{}/{}] {}",
                         prog.step_index, prog.total_steps, prog.message
@@ -233,6 +240,8 @@ pub fn drain_worker_events() {
             WorkerUiEvent::Done(outcome) => {
                 let maybe_modal = with_state_mut(|s| {
                     s.is_busy = false;
+                    s.set_progress_visible(false, 0, 1);
+                    super::super::layout::relayout(s);
                     let op = s
                         .active_operation
                         .take()
@@ -248,7 +257,15 @@ pub fn drain_worker_events() {
                             if let Some(snap_ini) = &report.snapshot_ini
                                 && let Some(snap) = SnapshotStore::parse(snap_ini)
                             {
-                                let _ = SnapshotStore::save_to_path(&snap, &s.snapshot_path());
+                                if let Err(e) =
+                                    SnapshotStore::save_to_path(&snap, &s.snapshot_path())
+                                {
+                                    write_error_log(&format!("last_snapshot.ini 保存失敗: {e}"));
+                                    s.set_status(
+                                        &format!("直前スナップショットの保存に失敗しました: {e}"),
+                                        false,
+                                    );
+                                }
                                 s.last_snapshot = Some(snap);
                             }
                             if report.success {

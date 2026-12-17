@@ -22,6 +22,7 @@ pub const IDC_BTN_EDIT: usize = 1013;
 pub const IDC_BTN_DUPLICATE: usize = 1014;
 pub const IDC_BTN_DELETE: usize = 1015;
 pub const IDC_BTN_RESTORE: usize = 1016;
+pub const IDC_PROGRESS: usize = 1017;
 pub const IDC_STATUSBAR: usize = 1020;
 
 // --- メニューコマンド ID ---

@@ -6,7 +6,7 @@ use std::ffi::c_void;
 
 use super::constants::SW_HIDE;
 use super::types::{
-    DWORD, HANDLE, HBRUSH, HCURSOR, HICON, HINSTANCE, HWND, LPARAM, UINT, WNDPROC, WPARAM,
+    DWORD, HANDLE, HBRUSH, HCURSOR, HDC, HICON, HINSTANCE, HWND, LPARAM, UINT, WNDPROC, WPARAM,
 };
 
 #[repr(C)]
@@ -117,6 +117,18 @@ pub struct NMLISTVIEW {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct NMCUSTOMDRAW {
+    pub hdr: NMHDR,
+    pub dw_draw_stage: DWORD,
+    pub hdc: HDC,
+    pub rc: RECT,
+    pub dw_item_spec: usize,
+    pub u_item_state: UINT,
+    pub l_item_lparam: LPARAM,
+}
+
+#[repr(C)]
 pub struct LVCOLUMNW {
     pub mask: UINT,
     pub fmt: i32,
@@ -170,6 +182,12 @@ impl Default for LVITEMW {
             l_param: 0,
         }
     }
+}
+
+#[repr(C)]
+pub struct NMLVDISPINFOW {
+    pub hdr: NMHDR,
+    pub item: LVITEMW,
 }
 
 #[repr(C)]
@@ -381,5 +399,14 @@ mod tests {
         assert_eq!(size_of::<WINDOWPLACEMENT>(), 44);
         assert_eq!(offset_of!(WINDOWPLACEMENT, show_cmd), 8);
         assert_eq!(offset_of!(WINDOWPLACEMENT, rc_normal_position), 28);
+    }
+
+    #[test]
+    fn test_nmcustomdraw_x64_layout() {
+        assert_eq!(size_of::<NMCUSTOMDRAW>(), 80);
+        assert_eq!(offset_of!(NMCUSTOMDRAW, dw_draw_stage), 24);
+        assert_eq!(offset_of!(NMCUSTOMDRAW, hdc), 32);
+        assert_eq!(offset_of!(NMCUSTOMDRAW, rc), 40);
+        assert_eq!(offset_of!(NMCUSTOMDRAW, dw_item_spec), 56);
     }
 }

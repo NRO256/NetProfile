@@ -10,7 +10,7 @@ use super::structs::{
 };
 use super::types::{
     ATOM, BOOL, COLORREF, DWORD, HANDLE, HBRUSH, HCURSOR, HDC, HFONT, HGDIOBJ, HGLOBAL, HICON,
-    HINSTANCE, HMENU, HWND, LPARAM, LRESULT, UINT, WPARAM,
+    HIMC, HINSTANCE, HMENU, HWND, LPARAM, LRESULT, SUBCLASSPROC, UINT, WPARAM,
 };
 
 #[link(name = "kernel32")]
@@ -101,10 +101,23 @@ unsafe extern "system" {
     pub fn IsIconic(h_wnd: HWND) -> BOOL;
     pub fn EnableWindow(h_wnd: HWND, b_enable: BOOL) -> BOOL;
     pub fn IsWindow(h_wnd: HWND) -> BOOL;
+    pub fn IsWindowEnabled(h_wnd: HWND) -> BOOL;
+    pub fn IsWindowVisible(h_wnd: HWND) -> BOOL;
+    pub fn IsChild(h_wnd_parent: HWND, h_wnd: HWND) -> BOOL;
+    pub fn GetParent(h_wnd: HWND) -> HWND;
+    pub fn GetNextDlgTabItem(h_dlg: HWND, h_ctl: HWND, b_previous: BOOL) -> HWND;
     pub fn SetFocus(h_wnd: HWND) -> HWND;
     pub fn GetFocus() -> HWND;
     pub fn SetForegroundWindow(h_wnd: HWND) -> BOOL;
+    pub fn GetLastActivePopup(h_wnd: HWND) -> HWND;
     pub fn IsZoomed(h_wnd: HWND) -> BOOL;
+    pub fn SetTimer(
+        h_wnd: HWND,
+        n_id_event: usize,
+        u_elapse: UINT,
+        lp_timer_func: *const c_void,
+    ) -> usize;
+    pub fn KillTimer(h_wnd: HWND, u_id_event: usize) -> BOOL;
     pub fn MessageBoxW(
         h_wnd: HWND,
         lp_text: *const u16,
@@ -113,6 +126,23 @@ unsafe extern "system" {
     ) -> i32;
     pub fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> HCURSOR;
     pub fn LoadIconW(h_instance: HINSTANCE, lp_icon_name: *const u16) -> HICON;
+    pub fn LoadImageW(
+        h_inst: HINSTANCE,
+        name: *const u16,
+        img_type: UINT,
+        cx: i32,
+        cy: i32,
+        fu_load: UINT,
+    ) -> HANDLE;
+    pub fn GetSystemMetrics(n_index: i32) -> i32;
+    pub fn FillRect(h_dc: HDC, lprc: *const RECT, hbr: HBRUSH) -> i32;
+    pub fn DrawTextW(
+        hdc: HDC,
+        lpch_text: *const u16,
+        cch_text: i32,
+        lprc: *mut RECT,
+        format: UINT,
+    ) -> i32;
     pub fn CreateMenu() -> HMENU;
     pub fn CreatePopupMenu() -> HMENU;
     pub fn AppendMenuW(
@@ -153,7 +183,15 @@ unsafe extern "system" {
         f_win_ini: UINT,
     ) -> BOOL;
     pub fn MonitorFromWindow(h_wnd: HWND, dw_flags: DWORD) -> HANDLE;
+    pub fn MonitorFromRect(lprc: *const RECT, dw_flags: DWORD) -> HANDLE;
     pub fn GetMonitorInfoW(h_monitor: HANDLE, lpmi: *mut MONITORINFO) -> BOOL;
+    pub fn ScreenToClient(h_wnd: HWND, lp_point: *mut super::structs::POINT) -> BOOL;
+    pub fn ClientToScreen(h_wnd: HWND, lp_point: *mut super::structs::POINT) -> BOOL;
+    pub fn EnumChildWindows(
+        h_wnd_parent: HWND,
+        lp_enum_func: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>,
+        l_param: LPARAM,
+    ) -> BOOL;
     pub fn GetSysColor(n_index: i32) -> COLORREF;
     pub fn GetSysColorBrush(n_index: i32) -> HBRUSH;
     pub fn GetDC(h_wnd: HWND) -> HDC;
@@ -173,12 +211,61 @@ unsafe extern "system" {
     pub fn GetTextExtentPoint32W(hdc: HDC, lp_string: *const u16, c: i32, psizl: *mut SIZE)
     -> BOOL;
     pub fn SetTextColor(hdc: HDC, color: COLORREF) -> COLORREF;
+    pub fn SetBkColor(hdc: HDC, color: COLORREF) -> COLORREF;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+    pub fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    pub fn DwmSetWindowAttribute(
+        hwnd: HWND,
+        dw_attribute: DWORD,
+        pv_attribute: *const c_void,
+        cb_attribute: DWORD,
+    ) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    pub fn RegGetValueW(
+        hkey: isize,
+        lp_sub_key: *const u16,
+        lp_value: *const u16,
+        dw_flags: DWORD,
+        pdw_type: *mut DWORD,
+        pv_data: *mut c_void,
+        pcb_data: *mut DWORD,
+    ) -> i32;
 }
 
 #[link(name = "comctl32")]
 unsafe extern "system" {
     pub fn InitCommonControlsEx(picce: *const INITCOMMONCONTROLSEX) -> BOOL;
+    pub fn SetWindowSubclass(
+        h_wnd: HWND,
+        pfn_subclass: SUBCLASSPROC,
+        u_id_subclass: usize,
+        dw_ref_data: usize,
+    ) -> BOOL;
+    pub fn RemoveWindowSubclass(
+        h_wnd: HWND,
+        pfn_subclass: SUBCLASSPROC,
+        u_id_subclass: usize,
+    ) -> BOOL;
+    pub fn DefSubclassProc(h_wnd: HWND, u_msg: UINT, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
+}
+
+#[link(name = "imm32")]
+unsafe extern "system" {
+    pub fn ImmGetContext(h_wnd: HWND) -> HIMC;
+    pub fn ImmReleaseContext(h_wnd: HWND, h_imc: HIMC) -> BOOL;
+    pub fn ImmGetCompositionStringW(
+        h_imc: HIMC,
+        dw_index: DWORD,
+        lp_buf: *mut c_void,
+        dw_buf_len: DWORD,
+    ) -> i32;
 }
 
 #[link(name = "shell32")]

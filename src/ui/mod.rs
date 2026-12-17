@@ -17,33 +17,40 @@ use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotStore, resolve_dat
 use controls::{
     IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FROM_CURRENT,
     IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER, IDC_EDIT_CURRENT,
-    IDC_LBL_ADAPTER, IDC_LBL_CURRENT, IDC_LBL_PROFILES, IDC_LIST_PROFILES, IDC_STATUSBAR,
-    build_main_menu,
+    IDC_LBL_ADAPTER, IDC_LBL_CURRENT, IDC_LBL_PROFILES, IDC_LIST_PROFILES, IDC_PROGRESS,
+    IDC_STATUSBAR, build_main_menu,
 };
 use ffi::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, COINIT_APARTMENTTHREADED,
     COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CloseHandle, CoInitializeEx, CoUninitialize,
     CreateMutexW, CreateWindowExW, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DispatchMessageW,
     EM_SETLIMITTEXT, ERROR_ALREADY_EXISTS, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_READONLY,
-    FindWindowW, GetLastError, GetMessageW, GetModuleHandleW, GetMonitorInfoW, HANDLE, HWND,
-    ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, IDC_ARROW, IDI_APPLICATION, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, IsDialogMessageW, IsIconic, LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT,
-    LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW,
-    LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES,
-    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LoadCursorW, LoadIconW, MB_ICONWARNING,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, RegisterClassExW,
-    SBARS_SIZEGRIP, SS_LEFT, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW,
-    SetDefaultDllDirectories, SetFocus, SetForegroundWindow, SetProcessDpiAwarenessContext,
-    ShowWindow, TranslateMessage, UpdateWindow, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    FindWindowW, GetLastActivePopup, GetLastError, GetMessageW, GetModuleHandleW, GetMonitorInfoW,
+    HANDLE, HWND, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, IDC_ARROW,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx, IsDialogMessageW, IsIconic,
+    LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT, LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
+    LVCOLUMNW, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER,
+    LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
+    LVS_SINGLESEL, LoadCursorW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG,
+    MonitorFromRect, MonitorFromWindow, RECT, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT, SW_HIDE,
+    SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW, SetDefaultDllDirectories, SetFocus,
+    SetForegroundWindow, SetProcessDpiAwarenessContext, ShowWindow, TranslateMessage, UpdateWindow,
+    WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
-use helpers::{get_window_dpi, scale_dpi, set_sound_enabled, show_message_box, to_wide};
+use helpers::{
+    get_window_dpi, install_readonly_multiline_tab_subclass, scale_dpi, set_sound_enabled,
+    show_message_box, to_wide,
+};
 use layout::relayout;
 use shortcuts::handle_pre_translate_key;
 use state::{
     AppInitParams, AppState, format_window_title, set_app_state, with_state, with_state_mut,
 };
-use theme::{apply_explorer_theme, create_ui_font};
+use theme::{
+    apply_control_theme, apply_explorer_theme, apply_window_dark_titlebar, create_ui_font,
+    install_listview_header_dark_subclass, load_app_icons, refresh_theme_snapshot,
+};
 use wndproc::main_wnd_proc;
 
 const MAIN_WINDOW_CLASS: &str = "NetProfileMainWindowClass";
@@ -85,7 +92,9 @@ pub fn try_acquire_single_instance(allow_multi: bool) -> Option<SingleInstanceGu
                 if IsIconic(existing) != 0 {
                     ShowWindow(existing, SW_RESTORE);
                 }
-                SetForegroundWindow(existing);
+                let popup = GetLastActivePopup(existing);
+                let target = if popup != 0 { popup } else { existing };
+                SetForegroundWindow(target);
             }
         }
         return None;
@@ -124,7 +133,7 @@ pub fn run_app() -> Result<(), String> {
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
             dw_size: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dw_icc: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES,
+            dw_icc: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS,
         };
         InitCommonControlsEx(&raw const icc);
     }
@@ -134,7 +143,9 @@ pub fn run_app() -> Result<(), String> {
     let (store, startup_diag) = ProfileStore::load_from_path(&data_dir.join("profiles.ini"));
     let last_snapshot = SnapshotStore::load_from_path(&data_dir.join("last_snapshot.ini"));
     set_sound_enabled(config.sound_enabled);
+    refresh_theme_snapshot();
 
+    let (app_icon_big, app_icon_sm) = load_app_icons();
     let cls = to_wide(MAIN_WINDOW_CLASS);
     // SAFETY: メインウィンドウクラスの登録。
     let hinst = unsafe {
@@ -146,12 +157,12 @@ pub fn run_app() -> Result<(), String> {
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance: hinst,
-            h_icon: LoadIconW(0, IDI_APPLICATION as *const u16),
+            h_icon: app_icon_big,
             h_cursor: LoadCursorW(0, IDC_ARROW as *const u16),
             hbr_background: (COLOR_BTNFACE + 1) as isize,
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: cls.as_ptr(),
-            h_icon_sm: 0,
+            h_icon_sm: app_icon_sm,
         };
         if RegisterClassExW(&raw const wc) == 0 {
             return Err("メインウィンドウクラスの登録に失敗しました。".to_string());
@@ -183,21 +194,44 @@ pub fn run_app() -> Result<(), String> {
     if hwnd_main == 0 {
         return Err("メインウィンドウの生成に失敗しました。".to_string());
     }
+    apply_window_dark_titlebar(hwnd_main);
 
-    // モニター作業領域中央へ配置
-    // SAFETY: ワークエリア中央にクランプ配置。
+    // DPI 取得後に 96 DPI 論理サイズをスケーリングし、保存座標またはモニター中央へクランプ配置する。
+    let dpi = get_window_dpi(hwnd_main);
+    let phys_w = scale_dpi(init_w, dpi);
+    let phys_h = scale_dpi(init_h, dpi);
+    // SAFETY: MonitorFromRect / MonitorFromWindow の作業領域内にクランプ配置する。
     unsafe {
-        let hmon = MonitorFromWindow(hwnd_main, MONITOR_DEFAULTTONEAREST);
+        let hmon = if let (Some(sx), Some(sy)) = (config.window_x, config.window_y) {
+            let probe = RECT {
+                left: sx,
+                top: sy,
+                right: sx + phys_w,
+                bottom: sy + phys_h,
+            };
+            MonitorFromRect(&raw const probe, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(hwnd_main, MONITOR_DEFAULTTONEAREST)
+        };
         let mut mi = MONITORINFO {
             cb_size: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if hmon != 0 && GetMonitorInfoW(hmon, &raw mut mi) != 0 {
             let work = mi.rc_work;
-            let w = init_w.min(work.right - work.left);
-            let h = init_h.min(work.bottom - work.top);
-            let x = work.left + ((work.right - work.left) - w) / 2;
-            let y = work.top + ((work.bottom - work.top) - h) / 2;
+            let w = phys_w.min(work.right - work.left);
+            let h = phys_h.min(work.bottom - work.top);
+            let (x, y) = if let (Some(sx), Some(sy)) = (config.window_x, config.window_y) {
+                (
+                    sx.clamp(work.left, (work.right - w).max(work.left)),
+                    sy.clamp(work.top, (work.bottom - h).max(work.top)),
+                )
+            } else {
+                (
+                    work.left + ((work.right - work.left) - w) / 2,
+                    work.top + ((work.bottom - work.top) - h) / 2,
+                )
+            };
             ffi::MoveWindow(hwnd_main, x, y, w, h, 0);
         }
     }
@@ -222,9 +256,15 @@ pub fn run_app() -> Result<(), String> {
     relayout(&mut state);
     set_app_state(state);
 
-    // 初期データ読込とフォーカス設定
-    actions::refresh_adapters(false);
+    // 初期表示（ShowWindow を先行させ、アダプタ列挙は非同期実行して起動ブロックを防ぐ）
     with_state(|s| {
+        let sel = if s.store.profiles.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        actions::rebuild_profile_list(s, sel);
+        s.sync_controls_and_menu();
         helpers::set_window_text(s.hwnd_main, &s.format_window_title());
         // SAFETY: 起動直後にプロファイル一覧へ初期フォーカス設定。
         unsafe {
@@ -240,6 +280,7 @@ pub fn run_app() -> Result<(), String> {
             SetFocus(s.hwnd_list_profiles);
         }
     });
+    actions::refresh_adapters(false);
 
     if !startup_diag.is_empty() {
         let diag_count = startup_diag.len();
@@ -340,6 +381,7 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
     unsafe {
         SendMessageW(state.hwnd_edit_current, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0);
     }
+    install_readonly_multiline_tab_subclass(state.hwnd_edit_current);
 
     state.hwnd_lbl_profiles = make(
         "STATIC",
@@ -351,11 +393,12 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
     state.hwnd_list_profiles = make(
         "SysListView32",
         "",
-        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
+        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_OWNERDATA | WS_TABSTOP,
         WS_EX_CLIENTEDGE,
         IDC_LIST_PROFILES,
     );
     apply_explorer_theme(state.hwnd_list_profiles);
+    install_listview_header_dark_subclass(state.hwnd_list_profiles);
     // SAFETY: ListView 拡張スタイルおよび 5 列ヘッダー追加。
     unsafe {
         let ex_lv = LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER;
@@ -440,5 +483,25 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         0,
         IDC_BTN_RESTORE,
     );
+    state.hwnd_progress = make("msctls_progress32", "", 0, 0, IDC_PROGRESS);
+    // SAFETY: 進捗バーは適用・復元処理中のみ表示する。
+    unsafe {
+        ShowWindow(state.hwnd_progress, SW_HIDE);
+    }
     state.hwnd_status = make("msctls_statusbar32", "", SBARS_SIZEGRIP, 0, IDC_STATUSBAR);
+
+    for hwnd in [
+        state.hwnd_combo_adapter,
+        state.hwnd_btn_refresh,
+        state.hwnd_edit_current,
+        state.hwnd_btn_apply,
+        state.hwnd_btn_new,
+        state.hwnd_btn_from_current,
+        state.hwnd_btn_edit,
+        state.hwnd_btn_duplicate,
+        state.hwnd_btn_delete,
+        state.hwnd_btn_restore,
+    ] {
+        apply_control_theme(hwnd);
+    }
 }

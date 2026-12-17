@@ -1,6 +1,8 @@
 //! メインウィンドウの DPI スケーリング対応レイアウト計算・再配置・ListView 列幅配分。
 
-use super::ffi::{GetClientRect, LVM_SETCOLUMNWIDTH, MoveWindow, RECT, SB_SETPARTS, SendMessageW};
+use super::ffi::{
+    GetClientRect, GetWindowRect, LVM_SETCOLUMNWIDTH, MoveWindow, RECT, SB_SETPARTS, SendMessageW,
+};
 use super::helpers::{measure_text_width, scale_dpi};
 use super::state::AppState;
 
@@ -13,6 +15,23 @@ pub fn compute_listview_column_widths(client_width: i32, dpi: u32) -> [i32; 5] {
     let w_adapter = ((usable as f64) * 0.16) as i32;
     let w_memo = (usable - w_name - w_v4 - w_v6 - w_adapter).max(scale_dpi(80, dpi));
     [w_name, w_v4, w_v6, w_adapter, w_memo]
+}
+
+/// アクセスキー記号 `&`（`&&` は `&` 1 文字へ）を除去し、実表示文字列を返す。
+pub fn strip_accelerator_prefix(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            if chars.peek() == Some(&'&') {
+                out.push('&');
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 下部アクションボタン行の幅配分（必要幅の合計が利用幅を超える場合は比例縮小）。
@@ -85,18 +104,29 @@ pub fn relayout(state: &mut AppState) {
     let gap = s(8);
     let lbl_gap = s(2);
     let lbl_h = s(20);
-    let row_h = s(28);
+    let row_h = s(30);
     let btn_h = s(30);
-    let status_h = s(24);
-    let cur_info_h = s(114);
+    let status_h = {
+        let mut src = RECT::default();
+        // SAFETY: ステータスバーの実測高さを取得し、未取得時のみ DPI 換算値を使う。
+        let measured = if state.hwnd_status != 0
+            && unsafe { GetWindowRect(state.hwnd_status, &raw mut src) != 0 }
+        {
+            src.bottom - src.top
+        } else {
+            0
+        };
+        if measured > 0 { measured } else { s(24) }
+    };
+    let cur_info_h = if ch >= s(580) { s(152) } else { s(128) };
 
     // 1. アダプタ選択行
-    let lbl_w = s(172);
+    let lbl_w = s(182);
     let refresh_w = s(96);
     let combo_w = (cw - m * 2 - lbl_w - refresh_w - gap * 2).max(s(120));
     // SAFETY: 各子コントロールの座標更新。
     unsafe {
-        MoveWindow(state.hwnd_lbl_adapter, m, m + s(4), lbl_w, s(22), 1);
+        MoveWindow(state.hwnd_lbl_adapter, m, m + s(5), lbl_w, s(22), 1);
         MoveWindow(
             state.hwnd_combo_adapter,
             m + lbl_w + gap,
@@ -124,10 +154,22 @@ pub fn relayout(state: &mut AppState) {
         let list_lbl_y = cur_y + cur_info_h + gap;
         MoveWindow(state.hwnd_lbl_profiles, m, list_lbl_y, cw - m * 2, lbl_h, 1);
         let list_y = list_lbl_y + lbl_h + lbl_gap;
-        let btn_y = ch - status_h - m - btn_h;
+        let prog_h = if state.is_busy { s(10) } else { 0 };
+        let prog_gap = if state.is_busy { s(6) } else { 0 };
+        let btn_y = ch - status_h - m - btn_h - prog_h - prog_gap;
         let list_h = (btn_y - gap - list_y).max(s(120));
         let list_w = cw - m * 2;
         MoveWindow(state.hwnd_list_profiles, m, list_y, list_w, list_h, 1);
+        if state.hwnd_progress != 0 && state.is_busy {
+            MoveWindow(
+                state.hwnd_progress,
+                m,
+                btn_y + btn_h + prog_gap,
+                cw - m * 2,
+                prog_h,
+                1,
+            );
+        }
 
         // ウィンドウ幅や DPI が変化したときのみ自動列幅を再配分し、手動調整幅を保護する
         if state.last_listview_auto_width != list_w {
@@ -156,7 +198,10 @@ pub fn relayout(state: &mut AppState) {
         let pad = s(22);
         let req: Vec<i32> = btns
             .iter()
-            .map(|(_, label)| measure_text_width(state.hwnd_main, state.hfont, label) + pad)
+            .map(|(_, label)| {
+                let visible = strip_accelerator_prefix(label);
+                measure_text_width(state.hwnd_main, state.hfont, &visible) + pad
+            })
             .collect();
         let widths = distribute_button_widths(&req, cw - m * 2, gap);
         let mut bx = m;
@@ -179,6 +224,15 @@ mod tests {
     fn test_compute_listview_column_widths() {
         let cols = compute_listview_column_widths(940, 96);
         assert!(cols.iter().all(|&w| w >= 80));
+    }
+
+    #[test]
+    fn test_strip_accelerator_prefix() {
+        assert_eq!(
+            strip_accelerator_prefix("現在値から作成(&C)"),
+            "現在値から作成(C)"
+        );
+        assert_eq!(strip_accelerator_prefix("A && B (&X)"), "A & B (X)");
     }
 
     #[test]

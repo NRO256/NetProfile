@@ -13,21 +13,30 @@ use super::controls::{
     IDM_TOOL_OPEN_DIR, IDM_TOOL_SOUND, build_context_menu,
 };
 use super::ffi::{
-    BN_CLICKED, CBN_SELCHANGE, COLOR_BTNFACE, COLOR_WINDOWTEXT, DefWindowProcW, DeleteObject,
-    DestroyMenu, DestroyWindow, GetCursorPos, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
-    GetWindowPlacement, GetWindowRect, HWND, InvalidateRect, IsZoomed, LPARAM, LRESULT, LVIF_STATE,
-    LVIS_SELECTED, LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromWindow, NM_DBLCLK, NMHDR, NMLISTVIEW, POINT, PostQuitMessage, RECT,
-    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetBkMode, SetTextColor,
-    SetWindowPos, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
-    WINDOWPLACEMENT, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND,
-    WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NOTIFY,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WPARAM,
+    BN_CLICKED, CBN_SELCHANGE, CDDS_POSTPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYPOSTPAINT,
+    ClientToScreen, DC_HASDEFID, DM_GETDEFID, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK, DefWindowProcW,
+    DeleteObject, DestroyMenu, DestroyWindow, DrawTextW, GetClientRect, GetCursorPos, GetFocus,
+    GetMonitorInfoW, GetWindowPlacement, GetWindowRect, HWND, InvalidateRect, IsChild, IsWindow,
+    IsWindowEnabled, IsWindowVisible, IsZoomed, KillTimer, LPARAM, LRESULT, LVIF_STATE,
+    LVIR_BOUNDS, LVIS_SELECTED, LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVN_GETDISPINFOW,
+    LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, NM_CUSTOMDRAW, NM_DBLCLK, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, POINT,
+    PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SelectObject,
+    SendMessageW, SetBkMode, SetFocus, SetTextColor, SetWindowPos, TIMER_SAVE_CONFIG_DEBOUNCE,
+    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT, WA_INACTIVE,
+    WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_TIMER, WPARAM,
 };
-use super::helpers::{scale_dpi, show_message_box};
+use super::helpers::{scale_dpi, show_message_box, stop_all_sounds, to_wide, unscale_dpi};
 use super::layout::relayout;
 use super::state::{take_app_state, with_state, with_state_mut};
-use super::theme::apply_explorer_theme;
+use super::theme::{
+    apply_control_theme, apply_explorer_theme, apply_window_dark_titlebar, cleanup_theme_brushes,
+    current_theme_snapshot, handle_theme_ctlcolor, handle_theme_erase_bkgnd,
+    refresh_theme_snapshot,
+};
 
 pub unsafe extern "system" fn main_wnd_proc(
     hwnd: HWND,
@@ -49,13 +58,64 @@ pub unsafe extern "system" fn main_wnd_proc(
 
 fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_CTLCOLORSTATIC => {
-            let hdc = wparam as isize;
-            // SAFETY: 静的ラベル描画用システム色設定。
-            unsafe {
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
-                return GetSysColorBrush(COLOR_BTNFACE);
+        DM_GETDEFID => {
+            // ListView フォーカス時のみ Enter 適用ボタンを既定ボタンとして応答する。
+            let is_lv_focused = with_state(|s| {
+                // SAFETY: 現在フォーカス先と ListView を比較する。
+                unsafe { !s.is_busy && GetFocus() == s.hwnd_list_profiles }
+            })
+            .unwrap_or(false);
+            if is_lv_focused {
+                return ((DC_HASDEFID << 16) | (IDC_BTN_APPLY & 0xFFFF)) as LRESULT;
+            }
+            return 0;
+        }
+        WM_ACTIVATE => {
+            if (wparam & 0xFFFF) == WA_INACTIVE {
+                // SAFETY: 非アクティブ化直前の子コントロールフォーカスを退避する。
+                let focused = unsafe { GetFocus() };
+                if focused != 0 && unsafe { focused == hwnd || IsChild(hwnd, focused) != 0 } {
+                    with_state_mut(|s| {
+                        s.last_focused_hwnd = focused;
+                    });
+                }
+            }
+        }
+        WM_SETFOCUS => {
+            let target = with_state(|s| {
+                let saved = s.last_focused_hwnd;
+                // SAFETY: 退避先コントロールが現在も有効かつ表示中なら復元する。
+                unsafe {
+                    if saved != 0
+                        && IsWindow(saved) != 0
+                        && IsWindowEnabled(saved) != 0
+                        && IsWindowVisible(saved) != 0
+                    {
+                        saved
+                    } else {
+                        s.hwnd_list_profiles
+                    }
+                }
+            })
+            .unwrap_or(0);
+            if target != 0 {
+                // SAFETY: 退避先またはリストビューへフォーカスを復元する。
+                unsafe {
+                    SetFocus(target);
+                }
+                return 0;
+            }
+        }
+        WM_ERASEBKGND => {
+            if let Some(r) = handle_theme_erase_bkgnd(hwnd, wparam) {
+                return r;
+            }
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+            let is_ro_edit = msg == WM_CTLCOLORSTATIC
+                && with_state(|s| s.hwnd_edit_current == lparam).unwrap_or(false);
+            if let Some(r) = handle_theme_ctlcolor(msg, wparam, is_ro_edit) {
+                return r;
             }
         }
         WM_GETMINMAXINFO => {
@@ -74,7 +134,7 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
             on_theme_or_setting_changed(hwnd);
-            return 0;
+            // OS 標準コントロールのシステム色キャッシュ更新のため DefWindowProcW へも委譲する。
         }
         WM_COMMAND => {
             if on_command(hwnd, wparam, lparam) {
@@ -82,13 +142,29 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
             }
         }
         WM_NOTIFY => {
-            on_notify(lparam);
+            if let Some(r) = on_notify(lparam) {
+                return r;
+            }
             return 0;
         }
         WM_CONTEXTMENU => {
             if on_context_menu(wparam, lparam) {
                 return 0;
             }
+        }
+        WM_TIMER => {
+            if wparam == TIMER_SAVE_CONFIG_DEBOUNCE {
+                // SAFETY: デバウンスタイマーを解除してから config.ini を保存する。
+                unsafe {
+                    KillTimer(hwnd, TIMER_SAVE_CONFIG_DEBOUNCE);
+                }
+                with_state_mut(|s| s.save_config_silently());
+                return 0;
+            }
+        }
+        WM_APP_ADAPTERS_LOADED => {
+            actions::drain_adapter_load_events();
+            return 0;
         }
         WM_APP_APPLY_PROGRESS | WM_APP_APPLY_DONE => {
             actions::drain_worker_events();
@@ -157,8 +233,24 @@ fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
 }
 
 fn on_theme_or_setting_changed(hwnd: HWND) {
+    refresh_theme_snapshot();
+    apply_window_dark_titlebar(hwnd);
     with_state_mut(|s| {
         apply_explorer_theme(s.hwnd_list_profiles);
+        for ctrl in [
+            s.hwnd_combo_adapter,
+            s.hwnd_btn_refresh,
+            s.hwnd_edit_current,
+            s.hwnd_btn_apply,
+            s.hwnd_btn_new,
+            s.hwnd_btn_from_current,
+            s.hwnd_btn_edit,
+            s.hwnd_btn_duplicate,
+            s.hwnd_btn_delete,
+            s.hwnd_btn_restore,
+        ] {
+            apply_control_theme(ctrl);
+        }
         s.refresh_ui_font();
         relayout(s);
     });
@@ -187,14 +279,32 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
     }
 }
 
-fn on_notify(lparam: LPARAM) {
+fn on_notify(lparam: LPARAM) -> Option<LRESULT> {
     if lparam == 0 {
-        return;
+        return None;
     }
     // SAFETY: WM_NOTIFY の lparam は NMHDR ポインタ。
     let hdr = unsafe { &*(lparam as *const NMHDR) };
     if hdr.id_from == IDC_LIST_PROFILES {
         match hdr.code {
+            NM_CUSTOMDRAW => {
+                // SAFETY: NM_CUSTOMDRAW の lparam は NMCUSTOMDRAW ポインタ。
+                let cd = unsafe { &*(lparam as *const NMCUSTOMDRAW) };
+                if cd.dw_draw_stage == CDDS_PREPAINT {
+                    return Some(CDRF_NOTIFYPOSTPAINT);
+                }
+                if cd.dw_draw_stage == CDDS_POSTPAINT {
+                    let count = unsafe { SendMessageW(hdr.hwnd_from, LVM_GETITEMCOUNT, 0, 0) };
+                    if count == 0 {
+                        draw_empty_profiles_guidance(hdr.hwnd_from, cd.hdc);
+                    }
+                    return Some(CDRF_DODEFAULT);
+                }
+            }
+            LVN_GETDISPINFOW => {
+                actions::fill_listview_dispinfo(lparam);
+                return Some(0);
+            }
             LVN_ITEMCHANGED => {
                 // SAFETY: LVN_ITEMCHANGED の lparam は NMLISTVIEW ポインタ。
                 let nmlv = unsafe { &*(lparam as *const NMLISTVIEW) };
@@ -208,6 +318,54 @@ fn on_notify(lparam: LPARAM) {
                 actions::action_edit_profile();
             }
             _ => {}
+        }
+    }
+    None
+}
+
+fn draw_empty_profiles_guidance(hwnd_list: HWND, hdc: isize) {
+    let mut rc = RECT::default();
+    // SAFETY: ListView クライアント領域のヘッダー下に空状態ガイダンスを描画する。
+    unsafe {
+        if GetClientRect(hwnd_list, &raw mut rc) == 0 {
+            return;
+        }
+        let header = SendMessageW(hwnd_list, LVM_GETHEADER, 0, 0);
+        if header != 0 {
+            let mut hrc = RECT::default();
+            if GetWindowRect(header, &raw mut hrc) != 0 {
+                rc.top += (hrc.bottom - hrc.top).max(24);
+            }
+        }
+        let dpi = with_state(|s| s.dpi).unwrap_or(96);
+        let pad = scale_dpi(16, dpi);
+        rc.left += pad;
+        rc.right -= pad;
+        rc.top += scale_dpi(28, dpi);
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            return;
+        }
+        let snap = current_theme_snapshot();
+        let font = with_state(|s| s.hfont).unwrap_or(0);
+        let old_font = if font != 0 {
+            SelectObject(hdc, font)
+        } else {
+            0
+        };
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, snap.muted_text_color);
+        let msg = to_wide(
+            "登録されているプロファイルはありません。\r\n「新規(N)」または「現在値から作成(C)」から追加してください。",
+        );
+        DrawTextW(
+            hdc,
+            msg.as_ptr(),
+            (msg.len().saturating_sub(1)) as i32,
+            &raw mut rc,
+            DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        if old_font != 0 {
+            SelectObject(hdc, old_font);
         }
     }
 }
@@ -238,15 +396,39 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
         (lparam & 0xFFFF) as i16 as i32,
         ((lparam >> 16) & 0xFFFF) as i16 as i32,
     );
-    // キーボード起動（-1, -1）時はリストビュー中央付近に表示
+    // キーボード起動（-1, -1）時は選択行の位置（選択なし時は ListView 中央）に表示する。
     if x == -1 && y == -1 {
-        let mut rc = RECT::default();
-        // SAFETY: リストビュー矩形取得。
-        unsafe {
-            GetWindowRect(list_hwnd, &raw mut rc);
+        let sel_idx = with_state(|s| s.selected_profile_index()).flatten();
+        let mut positioned = false;
+        if let Some(idx) = sel_idx {
+            let mut item_rc = RECT {
+                left: LVIR_BOUNDS,
+                ..Default::default()
+            };
+            // SAFETY: 選択行のクライアント矩形を取得しスクリーン座標へ変換する。
+            unsafe {
+                if SendMessageW(list_hwnd, LVM_GETITEMRECT, idx, (&raw mut item_rc) as isize) != 0 {
+                    let mut pt = POINT {
+                        x: item_rc.left + 24,
+                        y: (item_rc.top + item_rc.bottom) / 2,
+                    };
+                    if ClientToScreen(list_hwnd, &raw mut pt) != 0 {
+                        x = pt.x;
+                        y = pt.y;
+                        positioned = true;
+                    }
+                }
+            }
         }
-        x = (rc.left + rc.right) / 2;
-        y = (rc.top + rc.bottom) / 2;
+        if !positioned {
+            let mut rc = RECT::default();
+            // SAFETY: リストビュー矩形取得。
+            unsafe {
+                GetWindowRect(list_hwnd, &raw mut rc);
+            }
+            x = (rc.left + rc.right) / 2;
+            y = (rc.top + rc.bottom) / 2;
+        }
     } else {
         let mut pt = POINT::default();
         // SAFETY: カーソル座標確認。
@@ -294,10 +476,12 @@ fn on_close(hwnd: HWND) {
                 ..Default::default()
             };
             if GetWindowPlacement(hwnd, &raw mut wp) != 0 {
-                let normal_w = (wp.rc_normal_position.right - wp.rc_normal_position.left).max(780);
-                let normal_h = (wp.rc_normal_position.bottom - wp.rc_normal_position.top).max(540);
-                s.config.window_width = normal_w;
-                s.config.window_height = normal_h;
+                let phys_w = wp.rc_normal_position.right - wp.rc_normal_position.left;
+                let phys_h = wp.rc_normal_position.bottom - wp.rc_normal_position.top;
+                s.config.window_x = Some(wp.rc_normal_position.left);
+                s.config.window_y = Some(wp.rc_normal_position.top);
+                s.config.window_width = unscale_dpi(phys_w, s.dpi).max(780);
+                s.config.window_height = unscale_dpi(phys_h, s.dpi).max(540);
             }
         }
         s.save_config_silently();
@@ -309,6 +493,8 @@ fn on_close(hwnd: HWND) {
 }
 
 fn on_destroy() {
+    stop_all_sounds();
+    cleanup_theme_brushes();
     if let Some(state) = take_app_state()
         && state.hfont != 0
     {

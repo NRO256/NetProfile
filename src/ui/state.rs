@@ -4,14 +4,15 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-use netprofile_lib::config::{AppConfig, ProfileStore};
+use netprofile_lib::config::{AppConfig, ProfileStore, write_error_log};
 use netprofile_lib::model::{ApplyReport, ApplyStepProgress, NetworkAdapterInfo, SnapshotRecord};
 
 use super::a11y::notify_screen_reader;
 use super::controls::{MenuSyncState, sync_menu_states};
 use super::ffi::{
     DeleteObject, EnableWindow, GetFocus, HFONT, HMENU, HWND, LVM_GETNEXTITEM, LVNI_SELECTED,
-    SB_SETTEXTW, SendMessageW, SetFocus, UINT, WM_SETFONT,
+    PBM_SETPOS, PBM_SETRANGE32, SB_SETTEXTW, SW_HIDE, SW_SHOW, SendMessageW, SetFocus, SetTimer,
+    ShowWindow, TIMER_SAVE_CONFIG_DEBOUNCE, UINT, WM_SETFONT,
 };
 use super::helpers::{is_elevated_admin, show_message_box, to_wide};
 use super::theme::create_ui_font;
@@ -27,6 +28,13 @@ pub enum WorkerOperationKind {
 pub enum WorkerUiEvent {
     Progress(ApplyStepProgress),
     Done(super::helpers::WorkerLaunchOutcome),
+}
+
+/// バックグラウンドアダプタ列挙スレッドからの通知イベント。
+pub struct AdapterLoadEvent {
+    pub result: Result<Vec<NetworkAdapterInfo>, String>,
+    pub announce: bool,
+    pub update_status: bool,
 }
 
 /// `APP_STATE` 借用解放後に表示すべきモーダル指示（再入パニック防止）。
@@ -88,6 +96,8 @@ pub struct AppState {
     pub is_busy: bool,
     pub active_operation: Option<WorkerOperationKind>,
     pub worker_rx: Option<Receiver<WorkerUiEvent>>,
+    pub adapter_rx: Option<Receiver<AdapterLoadEvent>>,
+    pub adapter_loading: bool,
     pub last_status_left: String,
 
     // 子コントロールハンドル
@@ -105,8 +115,10 @@ pub struct AppState {
     pub hwnd_btn_duplicate: HWND,
     pub hwnd_btn_delete: HWND,
     pub hwnd_btn_restore: HWND,
+    pub hwnd_progress: HWND,
     pub hwnd_status: HWND,
     pub last_listview_auto_width: i32,
+    pub last_focused_hwnd: HWND,
 }
 
 impl AppState {
@@ -242,8 +254,46 @@ impl AppState {
         self.update_status_right();
     }
 
+    /// 進捗バー（通常進捗・非マーキー）の表示状態と進捗値を更新する。
+    pub fn set_progress_visible(&self, visible: bool, pos: i32, max: i32) {
+        if self.hwnd_progress == 0 {
+            return;
+        }
+        // SAFETY: msctls_progress32 の範囲・現在値・可視状態を更新する。
+        unsafe {
+            if visible {
+                SendMessageW(self.hwnd_progress, PBM_SETRANGE32, 0, max.max(1) as isize);
+                SendMessageW(
+                    self.hwnd_progress,
+                    PBM_SETPOS,
+                    pos.clamp(0, max.max(1)) as usize,
+                    0,
+                );
+                ShowWindow(self.hwnd_progress, SW_SHOW);
+            } else {
+                ShowWindow(self.hwnd_progress, SW_HIDE);
+            }
+        }
+    }
+
+    /// アダプタコンボ変更時の設定保存を 300ms デバウンス予約する。
+    pub fn schedule_config_save_debounced(&self) {
+        if self.hwnd_main == 0 {
+            return;
+        }
+        // SAFETY: 既存タイマーを上書きして 300ms 後に WM_TIMER を発火させる。
+        unsafe {
+            SetTimer(
+                self.hwnd_main,
+                TIMER_SAVE_CONFIG_DEBOUNCE,
+                300,
+                std::ptr::null(),
+            );
+        }
+    }
+
     /// 全子コントロールの一覧ハンドルを返す（フォント更新用）。
-    pub fn all_child_hwnds(&self) -> [HWND; 15] {
+    pub fn all_child_hwnds(&self) -> [HWND; 16] {
         [
             self.hwnd_lbl_adapter,
             self.hwnd_combo_adapter,
@@ -259,6 +309,7 @@ impl AppState {
             self.hwnd_btn_duplicate,
             self.hwnd_btn_delete,
             self.hwnd_btn_restore,
+            self.hwnd_progress,
             self.hwnd_status,
         ]
     }
@@ -311,6 +362,8 @@ impl AppState {
             is_busy: false,
             active_operation: None,
             worker_rx: None,
+            adapter_rx: None,
+            adapter_loading: false,
             last_status_left: String::new(),
             hwnd_lbl_adapter: 0,
             hwnd_combo_adapter: 0,
@@ -326,13 +379,19 @@ impl AppState {
             hwnd_btn_duplicate: 0,
             hwnd_btn_delete: 0,
             hwnd_btn_restore: 0,
+            hwnd_progress: 0,
             hwnd_status: 0,
             last_listview_auto_width: 0,
+            last_focused_hwnd: 0,
         }
     }
 
-    pub fn save_config_silently(&self) {
-        let _ = self.config.save_to_path(&self.config_path());
+    /// `config.ini` を保存し、失敗時はエラーログ記録とステータスバー警告を行う。
+    pub fn save_config_silently(&mut self) {
+        if let Err(e) = self.config.save_to_path(&self.config_path()) {
+            write_error_log(&format!("config.ini 保存失敗: {e}"));
+            self.set_status(&format!("設定の保存に失敗しました: {e}"), false);
+        }
     }
 
     pub fn format_apply_report_body(report: &ApplyReport) -> String {

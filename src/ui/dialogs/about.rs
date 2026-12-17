@@ -3,10 +3,10 @@
 use std::cell::Cell;
 
 use super::super::ffi::{
-    BS_DEFPUSHBUTTON, ES_LEFT, ES_MULTILINE, ES_READONLY, HFONT, HWND, IDOK, WS_EX_CLIENTEDGE,
-    WS_TABSTOP,
+    BS_DEFPUSHBUTTON, ES_LEFT, ES_MULTILINE, ES_READONLY, HFONT, HWND, IDOK, SS_LEFT, SS_NOPREFIX,
+    WS_EX_CLIENTEDGE, WS_TABSTOP,
 };
-use super::super::helpers::{get_window_dpi, scale_dpi};
+use super::super::helpers::{get_window_dpi, install_readonly_multiline_tab_subclass, scale_dpi};
 use super::modal::{
     ControlSpec, ModalCommandResult, ModalHandler, create_modal_window, make_control,
     run_modal_loop,
@@ -38,7 +38,7 @@ impl ModalHandler for AboutHandler {
 pub fn show_about_dialog(parent: HWND, font: HFONT) {
     let dpi = get_window_dpi(parent);
     let s = |v: i32| scale_dpi(v, dpi);
-    let dlg = create_modal_window(parent, "バージョン情報", 360, 160, dpi);
+    let dlg = create_modal_window(parent, "バージョン情報", 360, 178, dpi);
     if dlg == 0 {
         return;
     }
@@ -50,16 +50,30 @@ pub fn show_about_dialog(parent: HWND, font: HFONT) {
     make_control(&ControlSpec {
         parent: dlg,
         font,
+        class: "STATIC",
+        text: "バージョン情報:",
+        style: SS_LEFT | SS_NOPREFIX,
+        ex_style: 0,
+        id: 2999,
+        x: s(14),
+        y: s(10),
+        w: s(332),
+        h: s(20),
+    });
+    let edit = make_control(&ControlSpec {
+        parent: dlg,
+        font,
         class: "EDIT",
         text: &info_text,
         style: ES_LEFT | ES_MULTILINE | ES_READONLY | WS_TABSTOP,
         ex_style: WS_EX_CLIENTEDGE,
         id: 3000,
         x: s(14),
-        y: s(14),
+        y: s(32),
         w: s(332),
         h: s(94),
     });
+    install_readonly_multiline_tab_subclass(edit);
     let btn_ok = make_control(&ControlSpec {
         parent: dlg,
         font,
@@ -69,9 +83,9 @@ pub fn show_about_dialog(parent: HWND, font: HFONT) {
         ex_style: 0,
         id: IDOK as usize,
         x: s(256),
-        y: s(118),
+        y: s(136),
         w: s(90),
-        h: s(28),
+        h: s(30),
     });
 
     let mut handler = AboutHandler {

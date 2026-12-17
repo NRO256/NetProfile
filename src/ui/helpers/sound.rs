@@ -22,6 +22,14 @@ pub fn is_sound_enabled() -> bool {
     SOUND_ENABLED.load(Ordering::Relaxed)
 }
 
+/// 再生中の非同期効果音を即座に停止する（アプリ終了時に呼ぶ）。
+pub fn stop_all_sounds() {
+    // SAFETY: NULL 指定で現在の非同期 PlaySoundW 再生を停止する。
+    unsafe {
+        PlaySoundW(std::ptr::null(), 0, 0);
+    }
+}
+
 /// 指定周波数・時間（ms）の列から 16bit モノラル 22,050Hz PCM WAV バイト列を合成する。
 /// 各音符にサイン二乗フェードイン/アウトを施し、クリックノイズを抑える。
 fn build_pcm_wav(notes: &[(f64, u32)], amplitude: f64) -> Vec<u8> {

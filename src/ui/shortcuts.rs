@@ -86,6 +86,11 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
             actions::action_duplicate_profile();
             true
         }
+        0x43 if ctrl && shift && !alt => {
+            // Ctrl+Shift+C: 現在のネットワーク設定をクリップボードへコピー
+            actions::action_copy_current_adapter();
+            true
+        }
         0x5A if ctrl && !alt && !shift => {
             // Ctrl+Z
             actions::action_restore_last_snapshot();
