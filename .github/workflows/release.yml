@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binaries
+        run: cargo build --release
+
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $pkgDir = "dist/NetProfile"
+          New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
+          Copy-Item "target/release/netprofile.exe" $pkgDir
+          Copy-Item "target/release/netprofile-apply.exe" $pkgDir
+          Copy-Item "README.md" $pkgDir
+          Copy-Item "README.txt" $pkgDir
+          Copy-Item "LICENSE" $pkgDir
+
+          $zipName = "NetProfile-$tag-win-x64.zip"
+          Compress-Archive -Path $pkgDir -DestinationPath "dist/$zipName" -Force
+
+          $hash = (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/NetProfile-${{ github.ref_name }}-win-x64.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
