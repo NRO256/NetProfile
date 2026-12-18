@@ -253,7 +253,8 @@ pub fn drain_worker_events() {
                             s.sync_controls_and_menu();
                             None
                         }
-                        WorkerLaunchOutcome::Completed(report) => {
+                        WorkerLaunchOutcome::Completed(mut report) => {
+                            let mut snapshot_save_err: Option<String> = None;
                             if let Some(snap_ini) = &report.snapshot_ini
                                 && let Some(snap) = SnapshotStore::parse(snap_ini)
                             {
@@ -261,26 +262,27 @@ pub fn drain_worker_events() {
                                     SnapshotStore::save_to_path(&snap, &s.snapshot_path())
                                 {
                                     write_error_log(&format!("last_snapshot.ini 保存失敗: {e}"));
-                                    s.set_status(
-                                        &format!("直前スナップショットの保存に失敗しました: {e}"),
-                                        false,
-                                    );
+                                    snapshot_save_err = Some(e);
                                 }
                                 s.last_snapshot = Some(snap);
                             }
-                            if report.success {
+                            let (status_msg, has_warning) = apply_snapshot_save_warning(
+                                &mut report,
+                                snapshot_save_err.as_deref(),
+                            );
+                            if report.success && !has_warning {
                                 play_sound_success();
                             } else {
                                 play_sound_error();
                             }
-                            s.set_status(&report.summary, true);
+                            s.set_status(&status_msg, true);
                             s.sync_controls_and_menu();
                             need_refresh = true;
                             Some(PendingModal::Message {
                                 hwnd: s.hwnd_main,
                                 title: completion_modal_title(op, report.success).into(),
                                 body: AppState::format_apply_report_body(&report),
-                                flags: if report.success {
+                                flags: if report.success && !has_warning {
                                     MB_ICONINFORMATION
                                 } else {
                                     MB_ICONWARNING
@@ -313,6 +315,26 @@ pub fn drain_worker_events() {
     }
     for m in modals {
         show_pending_modal(m);
+    }
+}
+
+fn apply_snapshot_save_warning(
+    report: &mut netprofile_lib::model::ApplyReport,
+    snapshot_save_err: Option<&str>,
+) -> (String, bool) {
+    if let Some(err) = snapshot_save_err {
+        report.details.push(format!(
+            "警告: 直前スナップショットの保存に失敗しました: {err}"
+        ));
+        (
+            format!(
+                "{}（直前スナップショットの保存に失敗しました）",
+                report.summary
+            ),
+            true,
+        )
+    } else {
+        (report.summary.clone(), false)
     }
 }
 
@@ -440,5 +462,27 @@ mod tests {
             failure_modal_title(WorkerOperationKind::Restore),
             "復元エラー"
         );
+    }
+
+    #[test]
+    fn test_apply_snapshot_save_warning_preserves_error_in_status_and_details() {
+        let mut report = netprofile_lib::model::ApplyReport {
+            success: true,
+            rolled_back: false,
+            summary: "プロファイルを適用しました。".to_string(),
+            details: vec!["適用後検証一致".to_string()],
+            snapshot_ini: None,
+        };
+        let (ok_status, ok_warn) = apply_snapshot_save_warning(&mut report, None);
+        assert_eq!(ok_status, "プロファイルを適用しました。");
+        assert!(!ok_warn);
+        assert_eq!(report.details.len(), 1);
+
+        let (err_status, err_warn) =
+            apply_snapshot_save_warning(&mut report, Some("アクセスが拒否されました"));
+        assert!(err_warn);
+        assert!(err_status.contains("直前スナップショットの保存に失敗しました"));
+        assert_eq!(report.details.len(), 2);
+        assert!(report.details[1].contains("アクセスが拒否されました"));
     }
 }

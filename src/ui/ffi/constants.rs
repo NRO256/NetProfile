@@ -134,6 +134,7 @@ pub const CB_GETCURSEL: UINT = 0x0147;
 pub const CB_RESETCONTENT: UINT = 0x014B;
 pub const CB_SETCURSEL: UINT = 0x014E;
 pub const CB_GETDROPPEDSTATE: UINT = 0x0157;
+pub const CB_GETDROPPEDWIDTH: UINT = 0x015F;
 pub const CB_SETDROPPEDWIDTH: UINT = 0x0160;
 
 pub const EM_SETSEL: UINT = 0x00B1;
@@ -189,6 +190,7 @@ pub const SW_RESTORE: i32 = 9;
 pub const SWP_NOZORDER: UINT = 0x0004;
 pub const SWP_NOACTIVATE: UINT = 0x0010;
 
+pub const GWL_STYLE: i32 = -16;
 pub const GWLP_USERDATA: i32 = -21;
 pub const COLOR_WINDOW: i32 = 5;
 pub const COLOR_WINDOWTEXT: i32 = 8;

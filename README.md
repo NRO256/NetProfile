@@ -1,4 +1,4 @@
-# NetProfile v0.4.0 - ユーザーマニュアル
+# NetProfile v0.4.1 - ユーザーマニュアル
 
 - 対象OS: Windows 10 / Windows 11 (64bit / x64)
 - 作成者: NRO / Antigravity
@@ -6,7 +6,7 @@
 - 公開ポータルサイト: https://nro256.github.io/portal/
 - 配布元: https://github.com/NRO256/NetProfile/releases
 - 実行ファイル構成:
-  - `netprofile.exe`（UI 本体、616,448 バイト / 約 602 KB、通常ユーザー権限・CRT 静的リンク）
+  - `netprofile.exe`（UI 本体、617,984 バイト / 約 604 KB、通常ユーザー権限・CRT 静的リンク）
   - `netprofile-apply.exe`（特権設定適用ワーカー、476,672 バイト / 約 465 KB、管理者権限・CRT 静的リンク）
 
 ## 1. 概要と特徴

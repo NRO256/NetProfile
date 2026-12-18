@@ -12,7 +12,8 @@ use super::super::ffi::{
 };
 use super::super::helpers::{set_window_text, to_wide};
 use super::super::state::{
-    AdapterLoadEvent, AppState, PendingModal, show_pending_modal, with_state, with_state_mut,
+    AdapterLoadEvent, AppState, PendingAdapterRefresh, PendingModal, show_pending_modal,
+    with_state, with_state_mut,
 };
 
 /// ネットワークアダプタ一覧をバックグラウンドスレッドで非同期取得する。
@@ -27,7 +28,15 @@ pub fn refresh_adapters_preserving_status() {
 
 fn refresh_adapters_with_options(announce: bool, update_status: bool) {
     let prep = with_state_mut(|s| {
-        if s.is_busy || s.adapter_loading {
+        if s.is_busy {
+            return None;
+        }
+        if s.adapter_loading {
+            s.pending_adapter_refresh = Some(PendingAdapterRefresh::merge(
+                s.pending_adapter_refresh,
+                announce,
+                update_status,
+            ));
             return None;
         }
         let (tx, rx) = mpsc::channel::<AdapterLoadEvent>();
@@ -66,9 +75,11 @@ pub fn drain_adapter_load_events() {
         return;
     };
 
+    let mut next_refresh = None;
     let modal = with_state_mut(|state| {
         state.adapter_loading = false;
         state.adapter_rx = None;
+        next_refresh = state.pending_adapter_refresh.take();
         match event.result {
             Ok(adapters) => {
                 let prev_guid = state
@@ -110,6 +121,9 @@ pub fn drain_adapter_load_events() {
 
     if let Some(m) = modal {
         show_pending_modal(m);
+    }
+    if let Some(pending) = next_refresh {
+        refresh_adapters_with_options(pending.announce, pending.update_status);
     }
 }
 
@@ -286,5 +300,40 @@ pub fn fill_listview_dispinfo(lparam: LPARAM) {
             written += 1;
         }
         *disp.item.psz_text.add(written) = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pending_adapter_refresh_merge_preserves_stronger_flags() {
+        let p1 = PendingAdapterRefresh::merge(None, false, false);
+        assert_eq!(
+            p1,
+            PendingAdapterRefresh {
+                announce: false,
+                update_status: false,
+            }
+        );
+
+        let p2 = PendingAdapterRefresh::merge(Some(p1), true, true);
+        assert_eq!(
+            p2,
+            PendingAdapterRefresh {
+                announce: true,
+                update_status: true,
+            }
+        );
+
+        let p3 = PendingAdapterRefresh::merge(Some(p2), false, false);
+        assert_eq!(
+            p3,
+            PendingAdapterRefresh {
+                announce: true,
+                update_status: true,
+            }
+        );
     }
 }

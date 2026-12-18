@@ -37,6 +37,28 @@ pub struct AdapterLoadEvent {
     pub update_status: bool,
 }
 
+/// アダプタ読込中に到来した再読込要求の保留フラグ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingAdapterRefresh {
+    pub announce: bool,
+    pub update_status: bool,
+}
+
+impl PendingAdapterRefresh {
+    pub fn merge(current: Option<Self>, announce: bool, update_status: bool) -> Self {
+        match current {
+            Some(prev) => Self {
+                announce: prev.announce || announce,
+                update_status: prev.update_status || update_status,
+            },
+            None => Self {
+                announce,
+                update_status,
+            },
+        }
+    }
+}
+
 /// `APP_STATE` 借用解放後に表示すべきモーダル指示（再入パニック防止）。
 pub enum PendingModal {
     Message {
@@ -98,6 +120,7 @@ pub struct AppState {
     pub worker_rx: Option<Receiver<WorkerUiEvent>>,
     pub adapter_rx: Option<Receiver<AdapterLoadEvent>>,
     pub adapter_loading: bool,
+    pub pending_adapter_refresh: Option<PendingAdapterRefresh>,
     pub last_status_left: String,
 
     // 子コントロールハンドル
@@ -364,6 +387,7 @@ impl AppState {
             worker_rx: None,
             adapter_rx: None,
             adapter_loading: false,
+            pending_adapter_refresh: None,
             last_status_left: String::new(),
             hwnd_lbl_adapter: 0,
             hwnd_combo_adapter: 0,

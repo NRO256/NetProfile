@@ -1,6 +1,6 @@
 [package]
 name = "netprofile"
-version = "0.4.0"
+version = "0.4.1"
 authors = ["NRO / Antigravity"]
 edition = "2024"
 description = "NetProfile - Windows IPv4/IPv6 Network Profile Switcher"

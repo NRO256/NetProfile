@@ -5,12 +5,13 @@ use std::sync::OnceLock;
 
 use super::super::ffi::{
     AdjustWindowRectExForDpi, BOOL, BS_GROUPBOX, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE,
-    CB_SETCURSEL, COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DC_HASDEFID, DM_GETDEFID,
-    DefWindowProcW, DeleteObject, DestroyWindow, DispatchMessageW, EM_SETSEL, EnableWindow,
-    EnumChildWindows, GCS_COMPSTR, GWLP_USERDATA, GetClassNameW, GetFocus, GetKeyState,
-    GetMessageW, GetModuleHandleW, GetMonitorInfoW, GetWindowLongPtrW, GetWindowRect, HFONT, HWND,
-    IDC_ARROW, IDCANCEL, IDOK, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
-    InvalidateRect, IsDialogMessageW, IsWindow, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
+    CB_GETDROPPEDWIDTH, CB_SETCURSEL, CB_SETDROPPEDWIDTH, COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW,
+    CreateWindowExW, DC_HASDEFID, DM_GETDEFID, DefWindowProcW, DeleteObject, DestroyWindow,
+    DispatchMessageW, EM_SETSEL, EnableWindow, EnumChildWindows, GCS_COMPSTR, GWL_STYLE,
+    GWLP_USERDATA, GetClassNameW, GetFocus, GetKeyState, GetMessageW, GetModuleHandleW,
+    GetMonitorInfoW, GetParent, GetWindowLongPtrW, GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL,
+    IDOK, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, InvalidateRect,
+    IsDialogMessageW, IsWindow, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, MoveWindow, POINT,
     PostQuitMessage, RECT, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, ScreenToClient,
     SendMessageW, SetFocus, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -113,6 +114,10 @@ struct ChildRescaleCtx {
     new_font: HFONT,
 }
 
+fn rescale_coord(v: i32, old_dpi: u32, new_dpi: u32) -> i32 {
+    ((v as i64 * new_dpi as i64 + (old_dpi as i64 / 2)) / old_dpi.max(1) as i64) as i32
+}
+
 unsafe extern "system" fn rescale_child_enum_proc(child: HWND, lparam: LPARAM) -> BOOL {
     if lparam == 0 {
         return 0;
@@ -120,6 +125,10 @@ unsafe extern "system" fn rescale_child_enum_proc(child: HWND, lparam: LPARAM) -
     // SAFETY: EnumChildWindows から同期的に呼ばれ、ctx は呼び出し元のスタック上にある。
     unsafe {
         let ctx = &*(lparam as *const ChildRescaleCtx);
+        // 孫ウィンドウ（ComboBox 内部等）を親座標系で誤移動しないよう直下の子のみ対象とする。
+        if GetParent(child) != ctx.parent {
+            return 1;
+        }
         let mut rc = RECT::default();
         if GetWindowRect(child, &raw mut rc) != 0 {
             let mut tl = POINT {
@@ -132,18 +141,43 @@ unsafe extern "system" fn rescale_child_enum_proc(child: HWND, lparam: LPARAM) -
             };
             ScreenToClient(ctx.parent, &raw mut tl);
             ScreenToClient(ctx.parent, &raw mut br);
-            let rescale = |v: i32| -> i32 {
-                ((v as i64 * ctx.new_dpi as i64 + (ctx.old_dpi as i64 / 2))
-                    / ctx.old_dpi.max(1) as i64) as i32
-            };
-            let nx = rescale(tl.x);
-            let ny = rescale(tl.y);
-            let nw = rescale(br.x - tl.x).max(16);
-            let nh = rescale(br.y - tl.y).max(16);
+            let nx = rescale_coord(tl.x, ctx.old_dpi, ctx.new_dpi);
+            let ny = rescale_coord(tl.y, ctx.old_dpi, ctx.new_dpi);
+            let nw = rescale_coord(br.x - tl.x, ctx.old_dpi, ctx.new_dpi).max(16);
+            let nh = rescale_coord(br.y - tl.y, ctx.old_dpi, ctx.new_dpi).max(16);
             MoveWindow(child, nx, ny, nw, nh, 1);
+            if get_window_class_name(child).eq_ignore_ascii_case("ComboBox") {
+                let cur_drop = SendMessageW(child, CB_GETDROPPEDWIDTH, 0, 0) as i32;
+                if cur_drop > 0 {
+                    let next_drop = rescale_coord(cur_drop, ctx.old_dpi, ctx.new_dpi).max(nw);
+                    SendMessageW(child, CB_SETDROPPEDWIDTH, next_drop as usize, 0);
+                }
+            }
         }
         if ctx.new_font != 0 {
             SendMessageW(child, WM_SETFONT, ctx.new_font as usize, 1);
+        }
+    }
+    1
+}
+
+unsafe extern "system" fn reapply_child_theme_enum_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    let parent = lparam as HWND;
+    if parent == 0 {
+        return 0;
+    }
+    // SAFETY: 直下の子コントロールのみを対象に現在テーマを再適用する。
+    unsafe {
+        if GetParent(child) != parent {
+            return 1;
+        }
+        let cls = get_window_class_name(child);
+        if cls.eq_ignore_ascii_case("BUTTON")
+            && ((GetWindowLongPtrW(child, GWL_STYLE) as u32) & 0x0F) == BS_GROUPBOX
+        {
+            apply_groupbox_theme(child);
+        } else if !cls.eq_ignore_ascii_case("STATIC") {
+            apply_control_theme(child);
         }
     }
     1
@@ -230,6 +264,7 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
             WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
                 refresh_theme_snapshot();
                 apply_window_dark_titlebar(hwnd);
+                EnumChildWindows(hwnd, Some(reapply_child_theme_enum_proc), hwnd);
                 InvalidateRect(hwnd, std::ptr::null(), 1);
             }
             WM_CLOSE => {
@@ -562,5 +597,13 @@ mod tests {
         assert_eq!(def_id, 0x534B_0001);
         assert_eq!((def_id as usize) >> 16, DC_HASDEFID);
         assert_eq!((def_id as usize) & 0xFFFF, IDOK as usize);
+    }
+
+    #[test]
+    fn test_rescale_coord_rounds_accurately() {
+        assert_eq!(rescale_coord(320, 96, 144), 480);
+        assert_eq!(rescale_coord(480, 144, 96), 320);
+        assert_eq!(rescale_coord(100, 96, 120), 125);
+        assert_eq!(rescale_coord(100, 0, 96), 9600);
     }
 }
