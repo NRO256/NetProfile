@@ -89,6 +89,21 @@ struct ModalBox<'a> {
     handler: &'a mut dyn ModalHandler,
     dpi: u32,
     owned_font: HFONT,
+    in_command: bool,
+}
+
+/// `on_command` 実行中の同期再入（`SetWindowTextW` 等からの `EN_CHANGE`）を防ぎ、
+/// スコープ離脱・パニック時にも確実にフラグを戻す RAII ガード。
+struct CommandReentryGuard(*mut bool);
+
+impl Drop for CommandReentryGuard {
+    fn drop(&mut self) {
+        // SAFETY: `ModalBox` はモーダルループ中スタック上で生存しており、
+        // ガードは `handle_modal_message` の単一フレーム内で即座に破棄される。
+        unsafe {
+            *self.0 = false;
+        }
+    }
 }
 
 struct ChildRescaleCtx {
@@ -229,13 +244,17 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
                 let notify_code = ((wparam >> 16) & 0xFFFF) as u16;
                 let cmd_res = {
                     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
-                    if ptr.is_null() {
+                    if ptr.is_null() || (*ptr).in_command {
                         ModalCommandResult::Unhandled
-                    } else if ctrl_id == IDCANCEL as u16 {
-                        (*ptr).handler.mark_cancel();
-                        ModalCommandResult::Handled
                     } else {
-                        (*ptr).handler.on_command(hwnd, ctrl_id, notify_code)
+                        (*ptr).in_command = true;
+                        let _reentry_guard = CommandReentryGuard(&raw mut (*ptr).in_command);
+                        if ctrl_id == IDCANCEL as u16 {
+                            (*ptr).handler.mark_cancel();
+                            ModalCommandResult::Handled
+                        } else {
+                            (*ptr).handler.on_command(hwnd, ctrl_id, notify_code)
+                        }
                     }
                 };
                 match cmd_res {
@@ -350,6 +369,7 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
         handler,
         dpi: get_window_dpi(dlg),
         owned_font: 0,
+        in_command: false,
     };
     // SAFETY: モーダルループの間だけスタック上の mbox を GWLP_USERDATA へ設定し、破棄前に必ず 0 クリアする。
     unsafe {

@@ -86,6 +86,7 @@ pub const GCS_COMPSTR: DWORD = 0x0008;
 // --- 通知コード ---
 pub const BN_CLICKED: u16 = 0;
 pub const CBN_SELCHANGE: u16 = 1;
+pub const EN_CHANGE: u16 = 0x0300;
 pub const NM_DBLCLK: i32 = -3;
 pub const NM_CUSTOMDRAW: i32 = -12;
 pub const LVN_ITEMCHANGED: i32 = -101;
@@ -133,6 +134,7 @@ pub const CB_GETCURSEL: UINT = 0x0147;
 pub const CB_RESETCONTENT: UINT = 0x014B;
 pub const CB_SETCURSEL: UINT = 0x014E;
 pub const CB_GETDROPPEDSTATE: UINT = 0x0157;
+pub const CB_SETDROPPEDWIDTH: UINT = 0x0160;
 
 pub const EM_SETSEL: UINT = 0x00B1;
 pub const EM_SETLIMITTEXT: UINT = 0x00C5;

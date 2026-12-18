@@ -1,5 +1,5 @@
 ======================================================================
-  NetProfile (netprofile.exe / netprofile-apply.exe) v0.3.0
+  NetProfile (netprofile.exe / netprofile-apply.exe) v0.4.0
   作成者: NRO / Antigravity
   ライセンス: MIT License (同梱の LICENSE を参照)
   対象 OS: Windows 10 / Windows 11 (x64)
@@ -23,7 +23,7 @@
     - netprofile.exe（UI 本体）: 標準ユーザー権限で動作
     - netprofile-apply.exe（設定適用ワーカー）: 管理者権限（UAC）
   - 実行ファイル実測サイズ:
-    - netprofile.exe: 609,280 バイト（約 595 KB）
+    - netprofile.exe: 616,448 バイト（約 602 KB）
     - netprofile-apply.exe: 476,672 バイト（約 465 KB）
   - 依存ランタイム: なし（CRT 静的リンクにより単体動作）
   - 対応スクリーンリーダー: NVDA、PC-Talker、Windows ナレーター等
@@ -46,10 +46,13 @@
     「直前へ戻す」実行時のみ UAC 昇格で設定を変更します。適用前に
     マルチホーム構成の直前スナップショットを自動保存し、適用途中の
     失敗時は同一特権のまま即座に自動ロールバックします。
-  - IPv4 / IPv6 独立制御と正確な自動設定判定:
+  - IPv4 / IPv6 独立制御・パブリック DNS プリセット・自動設定判定:
     IPv4・IPv6・DNS のそれぞれで「変更しない」「自動取得」「固定」
-    を設定でき、DHCP 環境の手動 DNS 保持や SLAAC 自動取得アドレスの
-    安全な取り込みに対応しています。
+    を設定でき、手動 DNS 指定時は自由な手入力に加えて著名なパブリック
+    DNS（Google、Cloudflare、Quad9、OpenDNS、AdGuard の計 9 種類、
+    IPv4・IPv6 双方）をドロップダウンから 1 回で自動入力できます。
+    また DHCP 環境の手動 DNS 保持や SLAAC 自動取得アドレスの安全な
+    取り込みにも対応しています。
   - 編集補助・アクセシビリティ・控えめな効果音:
     未接続アダプタ紐付け GUID の保持、入力例（Cue Banner）、
     文字数制限、UI Automation 読み上げ通知、ハイコントラスト追従、
