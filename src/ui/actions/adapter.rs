@@ -5,12 +5,13 @@ use std::sync::mpsc;
 use netprofile_lib::net::{NetworkBackend, WindowsNetworkBackend};
 
 use super::super::ffi::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, InvalidateRect, LPARAM, LVIF_STATE,
-    LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_ENSUREVISIBLE, LVM_SETITEMCOUNT,
-    LVM_SETITEMSTATE, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL, MB_ICONERROR, NMLVDISPINFOW,
-    PostMessageW, SendMessageW, WM_APP_ADAPTERS_LOADED,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, InvalidateRect, KillTimer, LPARAM,
+    LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_ENSUREVISIBLE,
+    LVM_SETITEMCOUNT, LVM_SETITEMSTATE, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL, MB_ICONERROR,
+    NMLVDISPINFOW, PostMessageW, SendMessageW, SetFocus, TIMER_FILTER_DEBOUNCE,
+    WM_APP_ADAPTERS_LOADED,
 };
-use super::super::helpers::{set_window_text, to_wide};
+use super::super::helpers::{get_window_text, set_window_text, to_wide};
 use super::super::state::{
     AdapterLoadEvent, AppState, PendingAdapterRefresh, PendingModal, show_pending_modal,
     with_state, with_state_mut,
@@ -219,14 +220,86 @@ fn refresh_current_adapter_view_with_status(
     }
 }
 
-/// 仮想 ListView (`LVS_OWNERDATA`) の件数・選択行・再描画を更新する。
-pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
+/// 絞り込み入力欄の文字列を反映し、仮想 ListView を再構築する。
+pub fn apply_filter_from_edit(announce: bool) {
+    with_state_mut(|s| {
+        if s.hwnd_main != 0 {
+            // SAFETY: 予約済みデバウンスタイマーがあれば解除する。
+            unsafe {
+                KillTimer(s.hwnd_main, TIMER_FILTER_DEBOUNCE);
+            }
+        }
+        let next = get_window_text(s.hwnd_edit_filter);
+        let prev_orig = s.selected_profile_index();
+        s.filter_query = next;
+        rebuild_profile_list(s, prev_orig);
+        s.sync_controls_and_menu();
+        if announce {
+            let total = s.store.profiles.len();
+            let shown = s.filtered_indices.len();
+            let msg = if s.is_filter_active() {
+                format!("絞り込み結果: {total} 件中 {shown} 件を表示しています。")
+            } else {
+                format!("絞り込みを解除しました（全 {total} 件）。")
+            };
+            s.set_status(&msg, true);
+        }
+    });
+}
+
+/// 絞り込み条件をクリアし、全プロファイルを表示へ戻す。
+pub fn clear_filter(move_focus_to_list: bool) {
+    with_state_mut(|s| {
+        if s.hwnd_main != 0 {
+            // SAFETY: 予約済みデバウンスタイマーを解除する。
+            unsafe {
+                KillTimer(s.hwnd_main, TIMER_FILTER_DEBOUNCE);
+            }
+        }
+        let prev_orig = s.selected_profile_index();
+        s.filter_query.clear();
+        set_window_text(s.hwnd_edit_filter, "");
+        rebuild_profile_list(s, prev_orig);
+        s.sync_controls_and_menu();
+        s.set_status(
+            &format!(
+                "絞り込みを解除しました（全 {} 件）。",
+                s.store.profiles.len()
+            ),
+            true,
+        );
+        if move_focus_to_list && s.hwnd_list_profiles != 0 {
+            // SAFETY: 一覧へフォーカスを戻す。
+            unsafe {
+                SetFocus(s.hwnd_list_profiles);
+            }
+        }
+    });
+}
+
+/// 仮想 ListView (`LVS_OWNERDATA`) の件数・選択行・見出し・再描画を更新する。
+pub fn rebuild_profile_list(state: &mut AppState, select_orig_idx: Option<usize>) {
     let hwnd = state.hwnd_list_profiles;
     if hwnd == 0 {
         return;
     }
-    let count = state.store.profiles.len();
-    // SAFETY: 仮想リスト件数更新＋選択行設定＋非同期再描画予約。
+    state.recompute_filtered_indices();
+    let count = state.filtered_indices.len();
+    let total = state.store.profiles.len();
+    if state.hwnd_lbl_profiles != 0 {
+        let heading = if state.is_filter_active() {
+            format!("登録プロファイル一覧(&L): （絞り込み {count}/{total} 件）")
+        } else {
+            "登録プロファイル一覧(&L):".to_string()
+        };
+        set_window_text(state.hwnd_lbl_profiles, &heading);
+    }
+
+    let select_row = select_orig_idx
+        .and_then(|orig| state.filtered_indices.iter().position(|&i| i == orig))
+        .or(if count > 0 { Some(0) } else { None });
+
+    // SAFETY: 仮想リスト件数更新＋全選択解除＋対象表示行の選択・可視化＋再描画予約。
     unsafe {
         SendMessageW(
             hwnd,
@@ -234,8 +307,20 @@ pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
             count,
             LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL,
         );
-        if let Some(sel) = select_idx
-            && sel < count
+        let mut clear = LVITEMW {
+            mask: LVIF_STATE,
+            state: 0,
+            state_mask: LVIS_SELECTED | LVIS_FOCUSED,
+            ..Default::default()
+        };
+        SendMessageW(
+            hwnd,
+            LVM_SETITEMSTATE,
+            usize::MAX,
+            (&raw mut clear) as isize,
+        );
+        if let Some(row) = select_row
+            && row < count
         {
             let mut st = LVITEMW {
                 mask: LVIF_STATE,
@@ -243,14 +328,14 @@ pub fn rebuild_profile_list(state: &AppState, select_idx: Option<usize>) {
                 state_mask: LVIS_SELECTED | LVIS_FOCUSED,
                 ..Default::default()
             };
-            SendMessageW(hwnd, LVM_SETITEMSTATE, sel, (&raw mut st) as isize);
-            SendMessageW(hwnd, LVM_ENSUREVISIBLE, sel, 0);
+            SendMessageW(hwnd, LVM_SETITEMSTATE, row, (&raw mut st) as isize);
+            SendMessageW(hwnd, LVM_ENSUREVISIBLE, row, 0);
         }
         InvalidateRect(hwnd, std::ptr::null(), 1);
     }
 }
 
-/// 仮想 ListView の `LVN_GETDISPINFOW` 通知に対し、対象行・列の表示文字列を書き込む。
+/// 仮想 ListView の `LVN_GETDISPINFOW` 通知に対し、対象表示行・列の表示文字列を書き込む。
 pub fn fill_listview_dispinfo(lparam: LPARAM) {
     if lparam == 0 {
         return;
@@ -269,7 +354,8 @@ pub fn fill_listview_dispinfo(lparam: LPARAM) {
         return;
     }
     let text = with_state(|state| {
-        let prof = state.store.profiles.get(row as usize)?;
+        let orig_idx = *state.filtered_indices.get(row as usize)?;
+        let prof = state.store.profiles.get(orig_idx)?;
         let s = match col {
             0 => prof.name.clone(),
             1 => prof.ipv4.summary(),

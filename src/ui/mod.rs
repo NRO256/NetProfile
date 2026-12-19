@@ -16,28 +16,28 @@ pub mod wndproc;
 use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotHistory, resolve_data_dir};
 
 use controls::{
-    IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FROM_CURRENT,
-    IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER, IDC_EDIT_CURRENT,
-    IDC_LBL_ADAPTER, IDC_LBL_CURRENT, IDC_LBL_PROFILES, IDC_LIST_PROFILES, IDC_PROGRESS,
-    IDC_STATUSBAR, build_main_menu,
+    IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FILTER_CLEAR,
+    IDC_BTN_FROM_CURRENT, IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER,
+    IDC_EDIT_CURRENT, IDC_EDIT_FILTER, IDC_LBL_ADAPTER, IDC_LBL_CURRENT, IDC_LBL_FILTER,
+    IDC_LBL_PROFILES, IDC_LIST_PROFILES, IDC_PROGRESS, IDC_STATUSBAR, build_main_menu,
 };
 use ffi::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, COINIT_APARTMENTTHREADED,
     COLOR_BTNFACE, CS_HREDRAW, CS_VREDRAW, CloseHandle, CoInitializeEx, CoUninitialize,
     CreateMutexW, CreateWindowExW, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DispatchMessageW,
-    EM_SETLIMITTEXT, ERROR_ALREADY_EXISTS, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_READONLY,
-    FindWindowW, GetLastActivePopup, GetLastError, GetMessageW, GetModuleHandleW, GetMonitorInfoW,
-    HANDLE, HWND, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, IDC_ARROW,
-    INITCOMMONCONTROLSEX, InitCommonControlsEx, IsDialogMessageW, IsIconic,
-    LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT, LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
-    LVCOLUMNW, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER,
-    LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
-    LVS_SINGLESEL, LoadCursorW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG,
-    MonitorFromRect, MonitorFromWindow, RECT, RegisterClassExW, SBARS_SIZEGRIP, SS_LEFT, SW_HIDE,
-    SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW, SetDefaultDllDirectories, SetFocus,
-    SetForegroundWindow, SetProcessDpiAwarenessContext, ShowWindow, TranslateMessage, UpdateWindow,
-    WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    EM_SETCUEBANNER, EM_SETLIMITTEXT, ERROR_ALREADY_EXISTS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_LEFT, ES_MULTILINE, ES_READONLY, FindWindowW, GetLastActivePopup, GetLastError, GetMessageW,
+    GetModuleHandleW, GetMonitorInfoW, HANDLE, HWND, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES,
+    ICC_PROGRESS_CLASS, ICC_TAB_CLASSES, IDC_ARROW, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    IsDialogMessageW, IsIconic, LOAD_LIBRARY_SEARCH_SYSTEM32, LVCF_FMT, LVCF_SUBITEM, LVCF_TEXT,
+    LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_OWNERDATA, LVS_REPORT,
+    LVS_SHOWSELALWAYS, LVS_SINGLESEL, LoadCursorW, MB_ICONWARNING, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MSG, MonitorFromRect, MonitorFromWindow, RECT, RegisterClassExW, SBARS_SIZEGRIP,
+    SS_LEFT, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SendMessageW,
+    SetDefaultDllDirectories, SetFocus, SetForegroundWindow, SetProcessDpiAwarenessContext,
+    ShowWindow, TranslateMessage, UpdateWindow, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use helpers::{
     get_window_dpi, install_readonly_multiline_tab_subclass, scale_dpi, set_sound_enabled,
@@ -46,7 +46,7 @@ use helpers::{
 use layout::relayout;
 use shortcuts::handle_pre_translate_key;
 use state::{
-    AppInitParams, AppState, format_window_title, set_app_state, with_state, with_state_mut,
+    AppInitParams, AppState, format_window_title, set_app_state, with_state_mut,
 };
 use theme::{
     apply_control_theme, apply_explorer_theme, apply_window_dark_titlebar, create_ui_font,
@@ -134,7 +134,7 @@ pub fn run_app() -> Result<(), String> {
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
             dw_size: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dw_icc: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS,
+            dw_icc: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_TAB_CLASSES,
         };
         InitCommonControlsEx(&raw const icc);
     }
@@ -258,7 +258,7 @@ pub fn run_app() -> Result<(), String> {
     set_app_state(state);
 
     // 初期表示（ShowWindow を先行させ、アダプタ列挙は非同期実行して起動ブロックを防ぐ）
-    with_state(|s| {
+    with_state_mut(|s| {
         let sel = if s.store.profiles.is_empty() {
             None
         } else {
@@ -384,6 +384,33 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
     }
     install_readonly_multiline_tab_subclass(state.hwnd_edit_current);
 
+    state.hwnd_lbl_filter = make("STATIC", "絞り込み(&K):", SS_LEFT, 0, IDC_LBL_FILTER);
+    state.hwnd_edit_filter = make(
+        "EDIT",
+        "",
+        ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
+        WS_EX_CLIENTEDGE,
+        IDC_EDIT_FILTER,
+    );
+    let filter_cue = to_wide("名前・IP・DNS・メモで絞り込み (Ctrl+F / Escでクリア)");
+    // SAFETY: 絞り込み EDIT の文字数上限と Cue Banner を設定する。
+    unsafe {
+        SendMessageW(state.hwnd_edit_filter, EM_SETLIMITTEXT, 128, 0);
+        SendMessageW(
+            state.hwnd_edit_filter,
+            EM_SETCUEBANNER,
+            0,
+            filter_cue.as_ptr() as isize,
+        );
+    }
+    state.hwnd_btn_filter_clear = make(
+        "BUTTON",
+        "クリア(&M)",
+        BS_PUSHBUTTON | WS_TABSTOP,
+        0,
+        IDC_BTN_FILTER_CLEAR,
+    );
+
     state.hwnd_lbl_profiles = make(
         "STATIC",
         "登録プロファイル一覧(&L):",
@@ -495,6 +522,8 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         state.hwnd_combo_adapter,
         state.hwnd_btn_refresh,
         state.hwnd_edit_current,
+        state.hwnd_edit_filter,
+        state.hwnd_btn_filter_clear,
         state.hwnd_btn_apply,
         state.hwnd_btn_new,
         state.hwnd_btn_from_current,

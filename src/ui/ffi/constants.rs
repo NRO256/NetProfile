@@ -44,6 +44,17 @@ pub const LVS_EX_FULLROWSELECT: usize = 0x0000_0020;
 pub const LVS_EX_GRIDLINES: usize = 0x0000_0001;
 pub const LVS_EX_DOUBLEBUFFER: usize = 0x0001_0000;
 
+pub const TCS_TABS: DWORD = 0x0000;
+pub const TCIF_TEXT: UINT = 0x0001;
+pub const TCM_FIRST: UINT = 0x1300;
+pub const TCM_GETITEMCOUNT: UINT = TCM_FIRST + 4;
+pub const TCM_GETITEMRECT: UINT = TCM_FIRST + 10;
+pub const TCM_GETCURSEL: UINT = TCM_FIRST + 11;
+pub const TCM_SETCURSEL: UINT = TCM_FIRST + 12;
+pub const TCM_GETITEMW: UINT = TCM_FIRST + 60;
+pub const TCM_INSERTITEMW: UINT = TCM_FIRST + 62;
+pub const TCN_SELCHANGE: i32 = -551;
+
 pub const SBARS_SIZEGRIP: DWORD = 0x0100;
 
 // --- メッセージ ---
@@ -52,11 +63,13 @@ pub const WM_SIZE: UINT = 0x0005;
 pub const WM_ACTIVATE: UINT = 0x0006;
 pub const WM_SETFOCUS: UINT = 0x0007;
 pub const WM_CLOSE: UINT = 0x0010;
+pub const WM_PAINT: UINT = 0x000F;
 pub const WM_ERASEBKGND: UINT = 0x0014;
 pub const WM_SYSCOLORCHANGE: UINT = 0x0015;
 pub const WM_SETTINGCHANGE: UINT = 0x001A;
 pub const WM_GETMINMAXINFO: UINT = 0x0024;
 pub const WM_SETFONT: UINT = 0x0030;
+pub const WM_GETFONT: UINT = 0x0031;
 pub const WM_NOTIFY: UINT = 0x004E;
 pub const WM_CONTEXTMENU: UINT = 0x007B;
 pub const WM_SETICON: UINT = 0x0080;
@@ -78,6 +91,7 @@ pub const WM_APP_APPLY_PROGRESS: UINT = WM_APP + 1;
 pub const WM_APP_APPLY_DONE: UINT = WM_APP + 2;
 pub const WM_APP_ADAPTERS_LOADED: UINT = WM_APP + 3;
 pub const TIMER_SAVE_CONFIG_DEBOUNCE: usize = 1;
+pub const TIMER_FILTER_DEBOUNCE: usize = 2;
 
 pub const SIZE_MINIMIZED: usize = 1;
 pub const WA_INACTIVE: usize = 0;
@@ -198,8 +212,11 @@ pub const COLOR_BTNFACE: i32 = 15;
 pub const COLOR_GRAYTEXT: i32 = 17;
 pub const TRANSPARENT: i32 = 1;
 pub const DT_CENTER: UINT = 0x0001;
+pub const DT_VCENTER: UINT = 0x0004;
 pub const DT_WORDBREAK: UINT = 0x0010;
+pub const DT_SINGLELINE: UINT = 0x0020;
 pub const DT_NOPREFIX: UINT = 0x0800;
+pub const PS_SOLID: i32 = 0;
 pub const ICON_SMALL: usize = 0;
 pub const ICON_BIG: usize = 1;
 pub const IMAGE_ICON: UINT = 1;
@@ -223,6 +240,7 @@ pub const HCF_HIGHCONTRASTON: DWORD = 0x0000_0001;
 
 pub const ICC_LISTVIEW_CLASSES: DWORD = 0x0000_0001;
 pub const ICC_BAR_CLASSES: DWORD = 0x0000_0004;
+pub const ICC_TAB_CLASSES: DWORD = 0x0000_0008;
 pub const ICC_PROGRESS_CLASS: DWORD = 0x0000_0020;
 
 pub const CF_UNICODETEXT: UINT = 13;

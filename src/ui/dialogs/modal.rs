@@ -18,8 +18,9 @@ use super::super::ffi::{
     TranslateMessage, UINT, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_PROCESSKEY, VK_RETURN, VK_SHIFT,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DPICHANGED, WM_ERASEBKGND, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_SETFONT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WPARAM, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    WM_NOTIFY, WM_SETFONT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN, WNDCLASSEXW, WPARAM,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_SYSMENU, WS_VISIBLE,
 };
 use super::super::helpers::{
     ask_confirm_default_no, get_window_dpi, scale_dpi, show_message_box, to_wide,
@@ -76,7 +77,16 @@ pub(super) enum ModalCommandResult {
 
 pub(super) trait ModalHandler {
     fn on_command(&mut self, dlg: HWND, ctrl_id: u16, notify_code: u16) -> ModalCommandResult;
-    fn focus_field_by_name(&mut self, _field: &'static str) {}
+    fn on_notify(&mut self, _dlg: HWND, _lparam: LPARAM) -> Option<LRESULT> {
+        None
+    }
+    fn on_keydown(&mut self, _dlg: HWND, _wparam: WPARAM) -> bool {
+        false
+    }
+    fn on_syskeydown(&mut self, _dlg: HWND, _wparam: WPARAM) -> bool {
+        false
+    }
+    fn focus_field_by_name(&mut self, _dlg: HWND, _field: &'static str) {}
     fn on_confirm_accepted(&mut self) {}
     fn is_done(&self) -> bool;
     fn mark_cancel(&mut self);
@@ -176,6 +186,9 @@ unsafe extern "system" fn reapply_child_theme_enum_proc(child: HWND, lparam: LPA
             && ((GetWindowLongPtrW(child, GWL_STYLE) as u32) & 0x0F) == BS_GROUPBOX
         {
             apply_groupbox_theme(child);
+        } else if cls.eq_ignore_ascii_case("SysTabControl32") {
+            apply_control_theme(child);
+            InvalidateRect(child, std::ptr::null(), 1);
         } else if !cls.eq_ignore_ascii_case("STATIC") {
             apply_control_theme(child);
         }
@@ -274,6 +287,16 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
                 }
                 return 0;
             }
+            WM_NOTIFY => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
+                if !ptr.is_null() && !(*ptr).in_command {
+                    (*ptr).in_command = true;
+                    let _reentry_guard = CommandReentryGuard(&raw mut (*ptr).in_command);
+                    if let Some(res) = (*ptr).handler.on_notify(hwnd, lparam) {
+                        return res;
+                    }
+                }
+            }
             WM_COMMAND => {
                 let ctrl_id = (wparam & 0xFFFF) as u16;
                 let notify_code = ((wparam >> 16) & 0xFFFF) as u16;
@@ -304,7 +327,7 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
                         show_message_box(hwnd, title, &message, MB_ICONWARNING);
                         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
                         if !ptr.is_null() {
-                            (*ptr).handler.focus_field_by_name(focus_field);
+                            (*ptr).handler.focus_field_by_name(hwnd, focus_field);
                         }
                         return 0;
                     }
@@ -459,6 +482,19 @@ pub(super) fn run_modal_loop<H: ModalHandler>(
                     && cls.eq_ignore_ascii_case("Edit")
                 {
                     SendMessageW(focus, EM_SETSEL, 0, -1);
+                    continue;
+                }
+                if !mbox.in_command {
+                    mbox.in_command = true;
+                    let _reentry_guard = CommandReentryGuard(&raw mut mbox.in_command);
+                    if mbox.handler.on_keydown(dlg, msg.wparam) {
+                        continue;
+                    }
+                }
+            } else if msg.message == WM_SYSKEYDOWN && !mbox.in_command {
+                mbox.in_command = true;
+                let _reentry_guard = CommandReentryGuard(&raw mut mbox.in_command);
+                if mbox.handler.on_syskeydown(dlg, msg.wparam) {
                     continue;
                 }
             }

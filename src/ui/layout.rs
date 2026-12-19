@@ -150,8 +150,41 @@ pub fn relayout(state: &mut AppState) {
         let cur_y = cur_lbl_y + lbl_h + lbl_gap;
         MoveWindow(state.hwnd_edit_current, m, cur_y, cw - m * 2, cur_info_h, 1);
 
-        // 3. プロファイル一覧 ListView（見出し + ListView）
-        let list_lbl_y = cur_y + cur_info_h + gap;
+        // 3. 絞り込みバー（ラベル + 入力欄 + クリアボタン）
+        let filter_y = cur_y + cur_info_h + gap;
+        let filter_h = s(26);
+        let filter_lbl_w = s(96);
+        let clear_label = strip_accelerator_prefix("クリア(&M)");
+        let clear_w =
+            (measure_text_width(state.hwnd_main, state.hfont, &clear_label) + s(24)).max(s(80));
+        let filter_edit_w = (cw - m * 2 - filter_lbl_w - clear_w - gap * 2).max(s(120));
+        MoveWindow(
+            state.hwnd_lbl_filter,
+            m,
+            filter_y + s(4),
+            filter_lbl_w,
+            s(20),
+            1,
+        );
+        MoveWindow(
+            state.hwnd_edit_filter,
+            m + filter_lbl_w + gap,
+            filter_y,
+            filter_edit_w,
+            filter_h,
+            1,
+        );
+        MoveWindow(
+            state.hwnd_btn_filter_clear,
+            cw - m - clear_w,
+            filter_y,
+            clear_w,
+            filter_h,
+            1,
+        );
+
+        // 4. プロファイル一覧 ListView（見出し + ListView）
+        let list_lbl_y = filter_y + filter_h + gap;
         MoveWindow(state.hwnd_lbl_profiles, m, list_lbl_y, cw - m * 2, lbl_h, 1);
         let list_y = list_lbl_y + lbl_h + lbl_gap;
         let prog_h = if state.is_busy { s(10) } else { 0 };

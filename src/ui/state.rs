@@ -121,6 +121,8 @@ pub struct AppState {
     pub adapter_rx: Option<Receiver<AdapterLoadEvent>>,
     pub adapter_loading: bool,
     pub pending_adapter_refresh: Option<PendingAdapterRefresh>,
+    pub filter_query: String,
+    pub filtered_indices: Vec<usize>,
     pub last_status_left: String,
 
     // 子コントロールハンドル
@@ -129,6 +131,9 @@ pub struct AppState {
     pub hwnd_btn_refresh: HWND,
     pub hwnd_lbl_current: HWND,
     pub hwnd_edit_current: HWND,
+    pub hwnd_lbl_filter: HWND,
+    pub hwnd_edit_filter: HWND,
+    pub hwnd_btn_filter_clear: HWND,
     pub hwnd_lbl_profiles: HWND,
     pub hwnd_list_profiles: HWND,
     pub hwnd_btn_apply: HWND,
@@ -161,11 +166,42 @@ impl AppState {
         self.selected_adapter_idx.and_then(|i| self.adapters.get(i))
     }
 
-    pub fn selected_profile_index(&self) -> Option<usize> {
+    pub fn is_filter_active(&self) -> bool {
+        !self.filter_query.trim().is_empty()
+    }
+
+    pub fn recompute_filtered_indices(&mut self) {
+        let q = self.filter_query.trim();
+        if q.is_empty() {
+            self.filtered_indices = (0..self.store.profiles.len()).collect();
+            return;
+        }
+        self.filtered_indices = self
+            .store
+            .profiles
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, prof)| {
+                let adapter_name = prof.preferred_adapter_guid.as_deref().and_then(|g| {
+                    self.adapters
+                        .iter()
+                        .find(|a| a.adapter_guid.eq_ignore_ascii_case(g))
+                        .map(|a| a.friendly_name.as_str())
+                });
+                if prof.matches_filter(q, adapter_name) {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+    }
+
+    pub fn selected_list_row(&self) -> Option<usize> {
         if self.hwnd_list_profiles == 0 {
             return None;
         }
-        // SAFETY: ListView の選択行インデックスを取得。
+        // SAFETY: ListView の表示上選択行インデックスを取得。
         let idx = unsafe {
             SendMessageW(
                 self.hwnd_list_profiles,
@@ -174,11 +210,17 @@ impl AppState {
                 LVNI_SELECTED as isize,
             )
         };
-        if idx >= 0 && (idx as usize) < self.store.profiles.len() {
+        if idx >= 0 && (idx as usize) < self.filtered_indices.len() {
             Some(idx as usize)
         } else {
             None
         }
+    }
+
+    pub fn selected_profile_index(&self) -> Option<usize> {
+        self.selected_list_row()
+            .and_then(|row| self.filtered_indices.get(row).copied())
+            .filter(|&orig| orig < self.store.profiles.len())
     }
 
     /// ステータスバー左ペインを更新し、必要に応じて UIA 読み上げを発行する。
@@ -205,13 +247,16 @@ impl AppState {
         } else {
             ""
         };
-        format!(
-            "プロファイル: {} 件 | 権限: {}{}{}",
-            self.store.profiles.len(),
-            admin_str,
-            busy_str,
-            fb_str
-        )
+        let count_label = if self.is_filter_active() {
+            format!(
+                "{}/{}",
+                self.filtered_indices.len(),
+                self.store.profiles.len()
+            )
+        } else {
+            self.store.profiles.len().to_string()
+        };
+        format!("プロファイル: {count_label} 件 | 権限: {admin_str}{busy_str}{fb_str}")
     }
 
     /// ステータスバー右ペイン（件数・管理者状態・処理状態）を更新する。
@@ -228,15 +273,20 @@ impl AppState {
     /// ボタンおよびメニューの有効・チェック状態を同期する（無効化前のフォーカス退避を含む）。
     pub fn sync_controls_and_menu(&self) {
         let has_adapter = self.selected_adapter().is_some();
+        let filter_active = self.is_filter_active();
+        let list_row = self.selected_list_row();
         let sel = self.selected_profile_index();
         let has_sel = sel.is_some();
-        let can_up = sel.is_some_and(|i| i > 0);
-        let can_down = sel.is_some_and(|i| i + 1 < self.store.profiles.len());
+        let can_up = !filter_active && list_row.is_some_and(|i| i > 0);
+        let can_down =
+            !filter_active && list_row.is_some_and(|i| i + 1 < self.store.profiles.len());
         let has_snap = !self.snapshot_history.is_empty();
 
         let items = [
             (self.hwnd_combo_adapter, !self.is_busy),
             (self.hwnd_btn_refresh, !self.is_busy),
+            (self.hwnd_edit_filter, !self.is_busy),
+            (self.hwnd_btn_filter_clear, !self.is_busy && filter_active),
             (self.hwnd_btn_apply, !self.is_busy && has_adapter && has_sel),
             (self.hwnd_btn_new, !self.is_busy),
             (self.hwnd_btn_from_current, !self.is_busy && has_adapter),
@@ -316,13 +366,16 @@ impl AppState {
     }
 
     /// 全子コントロールの一覧ハンドルを返す（フォント更新用）。
-    pub fn all_child_hwnds(&self) -> [HWND; 16] {
+    pub fn all_child_hwnds(&self) -> [HWND; 19] {
         [
             self.hwnd_lbl_adapter,
             self.hwnd_combo_adapter,
             self.hwnd_btn_refresh,
             self.hwnd_lbl_current,
             self.hwnd_edit_current,
+            self.hwnd_lbl_filter,
+            self.hwnd_edit_filter,
+            self.hwnd_btn_filter_clear,
             self.hwnd_lbl_profiles,
             self.hwnd_list_profiles,
             self.hwnd_btn_apply,
@@ -388,12 +441,17 @@ impl AppState {
             adapter_rx: None,
             adapter_loading: false,
             pending_adapter_refresh: None,
+            filter_query: String::new(),
+            filtered_indices: Vec::new(),
             last_status_left: String::new(),
             hwnd_lbl_adapter: 0,
             hwnd_combo_adapter: 0,
             hwnd_btn_refresh: 0,
             hwnd_lbl_current: 0,
             hwnd_edit_current: 0,
+            hwnd_lbl_filter: 0,
+            hwnd_edit_filter: 0,
+            hwnd_btn_filter_clear: 0,
             hwnd_lbl_profiles: 0,
             hwnd_list_profiles: 0,
             hwnd_btn_apply: 0,

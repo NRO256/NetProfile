@@ -209,6 +209,67 @@ impl NetworkProfile {
             && self.ipv6.ip_mode == Ipv6Mode::Unchanged
             && self.ipv6.dns_mode == DnsMode::Unchanged
     }
+
+    /// 絞り込み検索（空白区切り複数語 AND・大文字小文字無視部分一致）。
+    /// 検索対象: 名前・ID・メモ・IPv4/IPv6 要約と各アドレス/マスク/GW/DNS・紐付けアダプタ GUID/名前。
+    pub fn matches_filter(&self, query: &str, adapter_name: Option<&str>) -> bool {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            return true;
+        }
+
+        let mut haystack = String::with_capacity(256);
+        let mut push_s = |s: &str| {
+            if !s.is_empty() {
+                haystack.push_str(&s.to_lowercase());
+                haystack.push('\n');
+            }
+        };
+        push_s(&self.name);
+        push_s(&self.id);
+        push_s(&self.memo);
+        push_s(&self.ipv4.summary());
+        push_s(&self.ipv6.summary());
+        if let Some(ip) = self.ipv4.address {
+            push_s(&ip.to_string());
+        }
+        if let Some(mask) = self.ipv4.subnet_mask {
+            push_s(&mask.to_string());
+        }
+        if let Some(gw) = self.ipv4.gateway {
+            push_s(&gw.to_string());
+        }
+        if let Some(d1) = self.ipv4.primary_dns {
+            push_s(&d1.to_string());
+        }
+        if let Some(d2) = self.ipv4.secondary_dns {
+            push_s(&d2.to_string());
+        }
+        if let Some(ip) = self.ipv6.address {
+            push_s(&ip.to_string());
+        }
+        if let Some(gw) = self.ipv6.gateway {
+            push_s(&gw.to_string());
+        }
+        if let Some(d1) = self.ipv6.primary_dns {
+            push_s(&d1.to_string());
+        }
+        if let Some(d2) = self.ipv6.secondary_dns {
+            push_s(&d2.to_string());
+        }
+        if let Some(guid) = self.preferred_adapter_guid.as_deref() {
+            push_s(guid);
+        }
+        if let Some(name) = adapter_name {
+            push_s(name);
+        }
+
+        tokens.iter().all(|tok| haystack.contains(tok.as_str()))
+    }
 }
 
 /// 特権ワーカーへ渡す適用タスク。
@@ -284,5 +345,42 @@ mod tests {
             v6.summary(),
             "自動 / DNS:2001:4860:4860::8888,2606:4700:4700::1111"
         );
+    }
+
+    #[test]
+    fn test_profile_matches_filter_tokens_and_fields() {
+        let prof = NetworkProfile {
+            id: "office_lan".into(),
+            name: "職場 2F LAN".into(),
+            preferred_adapter_guid: Some("{11111111-1111-1111-1111-111111111111}".into()),
+            memo: "Proxy環境・保守用".into(),
+            ipv4: Ipv4Profile {
+                ip_mode: Ipv4Mode::Static,
+                address: Some(Ipv4Addr::new(10, 20, 30, 40)),
+                subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+                gateway: Some(Ipv4Addr::new(10, 20, 30, 1)),
+                dns_mode: DnsMode::Manual,
+                primary_dns: Some(Ipv4Addr::new(1, 1, 1, 1)),
+                secondary_dns: Some(Ipv4Addr::new(9, 9, 9, 9)),
+            },
+            ipv6: Ipv6Profile {
+                ip_mode: Ipv6Mode::Static,
+                address: Some("fd00:abcd::40".parse().unwrap()),
+                prefix_length: Some(64),
+                gateway: Some("fe80::1".parse().unwrap()),
+                dns_mode: DnsMode::Manual,
+                primary_dns: Some("2606:4700:4700::1111".parse().unwrap()),
+                secondary_dns: None,
+            },
+        };
+
+        assert!(prof.matches_filter("", None));
+        assert!(prof.matches_filter("   ", None));
+        assert!(prof.matches_filter("職場", None));
+        assert!(prof.matches_filter("10.20.30.40 9.9.9.9", None));
+        assert!(prof.matches_filter("proxy fd00:abcd", None));
+        assert!(prof.matches_filter("イーサネット office_lan", Some("イーサネット")));
+        assert!(!prof.matches_filter("職場 自宅", None));
+        assert!(!prof.matches_filter("8.8.8.8", None));
     }
 }

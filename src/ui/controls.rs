@@ -15,6 +15,8 @@ pub const IDC_EDIT_CURRENT: usize = 1004;
 pub const IDC_LIST_PROFILES: usize = 1005;
 pub const IDC_LBL_CURRENT: usize = 1006;
 pub const IDC_LBL_PROFILES: usize = 1007;
+pub const IDC_LBL_FILTER: usize = 1008;
+pub const IDC_EDIT_FILTER: usize = 1009;
 pub const IDC_BTN_APPLY: usize = 1010;
 pub const IDC_BTN_NEW: usize = 1011;
 pub const IDC_BTN_FROM_CURRENT: usize = 1012;
@@ -23,6 +25,7 @@ pub const IDC_BTN_DUPLICATE: usize = 1014;
 pub const IDC_BTN_DELETE: usize = 1015;
 pub const IDC_BTN_RESTORE: usize = 1016;
 pub const IDC_PROGRESS: usize = 1017;
+pub const IDC_BTN_FILTER_CLEAR: usize = 1018;
 pub const IDC_STATUSBAR: usize = 1020;
 
 // --- メニューコマンド ID ---
@@ -389,6 +392,8 @@ mod tests {
                 "対象ネットワークアダプタ(&I):",
                 "更新(&R)",
                 "現在のネットワーク設定(&S):",
+                "絞り込み(&K):",
+                "クリア(&M)",
                 "登録プロファイル一覧(&L):",
                 "適用(&A)",
                 "新規(&N)",

@@ -4,31 +4,32 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::actions;
 use super::controls::{
-    IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FROM_CURRENT,
-    IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER, IDC_LIST_PROFILES,
-    IDM_EDIT_DELETE, IDM_EDIT_DUPLICATE, IDM_EDIT_EDIT, IDM_EDIT_FROM_CURRENT, IDM_EDIT_MOVE_DOWN,
-    IDM_EDIT_MOVE_UP, IDM_EDIT_NEW, IDM_FILE_APPLY, IDM_FILE_COPY_APPLY_CMD,
-    IDM_FILE_CREATE_SHORTCUT, IDM_FILE_EXIT, IDM_FILE_EXPORT, IDM_FILE_IMPORT, IDM_FILE_RESTORE,
-    IDM_HELP_ABOUT, IDM_HELP_PORTAL, IDM_HELP_RELEASE, IDM_HELP_SHORTCUTS, IDM_NET_COPY_CURRENT,
-    IDM_NET_REFRESH, IDM_NET_SHOW_ALL, IDM_TOOL_CONFIRM, IDM_TOOL_OPEN_DIR, IDM_TOOL_SOUND,
-    build_context_menu,
+    IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FILTER_CLEAR,
+    IDC_BTN_FROM_CURRENT, IDC_BTN_NEW, IDC_BTN_REFRESH, IDC_BTN_RESTORE, IDC_COMBO_ADAPTER,
+    IDC_EDIT_FILTER, IDC_LIST_PROFILES, IDM_EDIT_DELETE, IDM_EDIT_DUPLICATE, IDM_EDIT_EDIT,
+    IDM_EDIT_FROM_CURRENT, IDM_EDIT_MOVE_DOWN, IDM_EDIT_MOVE_UP, IDM_EDIT_NEW, IDM_FILE_APPLY,
+    IDM_FILE_COPY_APPLY_CMD, IDM_FILE_CREATE_SHORTCUT, IDM_FILE_EXIT, IDM_FILE_EXPORT,
+    IDM_FILE_IMPORT, IDM_FILE_RESTORE, IDM_HELP_ABOUT, IDM_HELP_PORTAL, IDM_HELP_RELEASE,
+    IDM_HELP_SHORTCUTS, IDM_NET_COPY_CURRENT, IDM_NET_REFRESH, IDM_NET_SHOW_ALL, IDM_TOOL_CONFIRM,
+    IDM_TOOL_OPEN_DIR, IDM_TOOL_SOUND, build_context_menu,
 };
 use super::ffi::{
     BN_CLICKED, CBN_SELCHANGE, CDDS_POSTPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYPOSTPAINT,
     ClientToScreen, DC_HASDEFID, DM_GETDEFID, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK, DefWindowProcW,
-    DeleteObject, DestroyMenu, DestroyWindow, DrawTextW, GetClientRect, GetCursorPos, GetFocus,
-    GetMonitorInfoW, GetWindowPlacement, GetWindowRect, HWND, InvalidateRect, IsChild, IsWindow,
-    IsWindowEnabled, IsWindowVisible, IsZoomed, KillTimer, LPARAM, LRESULT, LVIF_STATE,
+    DeleteObject, DestroyMenu, DestroyWindow, DrawTextW, EN_CHANGE, GetClientRect, GetCursorPos,
+    GetFocus, GetMonitorInfoW, GetWindowPlacement, GetWindowRect, HWND, InvalidateRect, IsChild,
+    IsWindow, IsWindowEnabled, IsWindowVisible, IsZoomed, KillTimer, LPARAM, LRESULT, LVIF_STATE,
     LVIR_BOUNDS, LVIS_SELECTED, LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVN_GETDISPINFOW,
     LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromWindow, NM_CUSTOMDRAW, NM_DBLCLK, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, POINT,
     PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SelectObject,
-    SendMessageW, SetBkMode, SetFocus, SetTextColor, SetWindowPos, TIMER_SAVE_CONFIG_DEBOUNCE,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT, WA_INACTIVE,
-    WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED, WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_TIMER, WPARAM,
+    SendMessageW, SetBkMode, SetFocus, SetTextColor, SetTimer, SetWindowPos, TIMER_FILTER_DEBOUNCE,
+    TIMER_SAVE_CONFIG_DEBOUNCE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
+    WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED, WM_APP_APPLY_DONE,
+    WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    WM_TIMER, WPARAM,
 };
 use super::helpers::{scale_dpi, show_message_box, stop_all_sounds, to_wide, unscale_dpi};
 use super::layout::relayout;
@@ -162,6 +163,10 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
                 with_state_mut(|s| s.save_config_silently());
                 return 0;
             }
+            if wparam == TIMER_FILTER_DEBOUNCE {
+                actions::apply_filter_from_edit(true);
+                return 0;
+            }
         }
         WM_APP_ADAPTERS_LOADED => {
             actions::drain_adapter_load_events();
@@ -242,6 +247,8 @@ fn on_theme_or_setting_changed(hwnd: HWND) {
             s.hwnd_combo_adapter,
             s.hwnd_btn_refresh,
             s.hwnd_edit_current,
+            s.hwnd_edit_filter,
+            s.hwnd_btn_filter_clear,
             s.hwnd_btn_apply,
             s.hwnd_btn_new,
             s.hwnd_btn_from_current,
@@ -267,6 +274,13 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
     if lparam != 0 {
         if id == IDC_COMBO_ADAPTER && notify_code == CBN_SELCHANGE {
             actions::on_adapter_combo_changed();
+            return true;
+        }
+        if id == IDC_EDIT_FILTER && notify_code == EN_CHANGE {
+            // SAFETY: 120ms デバウンスタイマーで絞り込みを再評価する。
+            unsafe {
+                SetTimer(hwnd, TIMER_FILTER_DEBOUNCE, 120, std::ptr::null());
+            }
             return true;
         }
         if notify_code == BN_CLICKED {
@@ -355,9 +369,14 @@ fn draw_empty_profiles_guidance(hwnd_list: HWND, hdc: isize) {
         };
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, snap.muted_text_color);
-        let msg = to_wide(
-            "登録されているプロファイルはありません。\r\n「新規(N)」または「現在値から作成(C)」から追加してください。",
-        );
+        let (is_filtered, has_any) =
+            with_state(|s| (s.is_filter_active(), !s.store.profiles.is_empty()))
+                .unwrap_or((false, false));
+        let msg = to_wide(if is_filtered && has_any {
+            "条件に一致するプロファイルがありません。\r\n絞り込み条件を変更するか、「クリア(M)」または Esc キーで解除してください。"
+        } else {
+            "登録されているプロファイルはありません。\r\n「新規(N)」または「現在値から作成(C)」から追加してください。"
+        });
         DrawTextW(
             hdc,
             msg.as_ptr(),
@@ -377,19 +396,23 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
         if target_hwnd != s.hwnd_list_profiles || s.is_busy {
             return None;
         }
+        let filter_active = s.is_filter_active();
+        let list_row = s.selected_list_row();
         let sel = s.selected_profile_index();
         Some((
             s.hwnd_main,
             s.hwnd_list_profiles,
             sel.is_some(),
+            list_row,
             s.selected_adapter().is_some(),
-            sel.is_some_and(|i| i > 0),
-            sel.is_some_and(|i| i + 1 < s.store.profiles.len()),
+            !filter_active && list_row.is_some_and(|i| i > 0),
+            !filter_active && list_row.is_some_and(|i| i + 1 < s.store.profiles.len()),
         ))
     })
     .flatten();
 
-    let Some((main_hwnd, list_hwnd, has_sel, has_adapter, can_up, can_down)) = info else {
+    let Some((main_hwnd, list_hwnd, has_sel, list_row, has_adapter, can_up, can_down)) = info
+    else {
         return false;
     };
 
@@ -399,9 +422,8 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
     );
     // キーボード起動（-1, -1）時は選択行の位置（選択なし時は ListView 中央）に表示する。
     if x == -1 && y == -1 {
-        let sel_idx = with_state(|s| s.selected_profile_index()).flatten();
         let mut positioned = false;
-        if let Some(idx) = sel_idx {
+        if let Some(idx) = list_row {
             let mut item_rc = RECT {
                 left: LVIR_BOUNDS,
                 ..Default::default()
@@ -532,6 +554,7 @@ fn dispatch_command(hwnd: HWND, id: usize) {
         IDM_EDIT_MOVE_DOWN => actions::action_move_profile(false),
         IDM_EDIT_DELETE | IDC_BTN_DELETE => actions::action_delete_profile(),
         IDM_NET_REFRESH | IDC_BTN_REFRESH => actions::refresh_adapters(true),
+        IDC_BTN_FILTER_CLEAR => actions::clear_filter(false),
         IDM_NET_SHOW_ALL => actions::action_toggle_show_all_adapters(),
         IDM_NET_COPY_CURRENT => actions::action_copy_current_adapter(),
         IDM_TOOL_SOUND => actions::action_toggle_sound(),

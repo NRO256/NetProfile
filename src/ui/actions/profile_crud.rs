@@ -177,9 +177,10 @@ pub fn action_duplicate_profile() {
 }
 
 /// 選択中のプロファイルを上または下へ並び替える（仕様書 §7.1 / §7.2）。
+/// 絞り込み表示中は表示順と保存順のズレを防ぐため並び替えを無効化する。
 pub fn action_move_profile(up: bool) {
     let modal = with_state_mut(|s| {
-        if s.is_busy {
+        if s.is_busy || s.is_filter_active() {
             return None;
         }
         let idx = s.selected_profile_index()?;

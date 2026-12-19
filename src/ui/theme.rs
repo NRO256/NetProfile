@@ -5,19 +5,22 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::ffi::{
-    CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, COLOR_BTNFACE,
-    COLOR_GRAYTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, COLORREF, CreateFontIndirectW,
-    CreateSolidBrush, DWMWA_USE_IMMERSIVE_DARK_MODE, DefSubclassProc, DeleteObject,
-    DwmSetWindowAttribute, FillRect, GetClientRect, GetModuleHandleW, GetSysColor,
-    GetSysColorBrush, GetSystemMetrics, HBRUSH, HCF_HIGHCONTRASTON, HFONT, HICON, HIGHCONTRASTW,
-    HKEY_CURRENT_USER, HWND, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, LOGFONTW, LPARAM,
-    LR_DEFAULTCOLOR, LRESULT, LVM_GETHEADER, LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR,
-    LoadIconW, LoadImageW, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NONCLIENTMETRICSW, RECT,
-    RRF_RT_REG_DWORD, RegGetValueW, RemoveWindowSubclass, SM_CXICON, SM_CXSMICON, SM_CYICON,
-    SM_CYSMICON, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS, SendMessageW, SetBkColor, SetBkMode,
-    SetTextColor, SetWindowSubclass, SetWindowTheme, SystemParametersInfoW, TRANSPARENT, UINT,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_NCDESTROY,
-    WM_NOTIFY, WM_SETICON, WPARAM,
+    BeginPaint, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW,
+    COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, COLORREF, CreateFontIndirectW,
+    CreatePen, CreateSolidBrush, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DefSubclassProc, DeleteObject, DrawFocusRect, DrawTextW,
+    DwmSetWindowAttribute, EndPaint, FillRect, GetClientRect, GetFocus, GetModuleHandleW,
+    GetSysColor, GetSysColorBrush, GetSystemMetrics, HBRUSH, HCF_HIGHCONTRASTON, HFONT, HICON,
+    HIGHCONTRASTW, HKEY_CURRENT_USER, HWND, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON,
+    LOGFONTW, LPARAM, LR_DEFAULTCOLOR, LRESULT, LVM_GETHEADER, LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR,
+    LVM_SETTEXTCOLOR, LineTo, LoadIconW, LoadImageW, MoveToEx, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
+    NONCLIENTMETRICSW, PAINTSTRUCT, PS_SOLID, RECT, RRF_RT_REG_DWORD, RegGetValueW,
+    RemoveWindowSubclass, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SPI_GETHIGHCONTRAST,
+    SPI_GETNONCLIENTMETRICS, SelectObject, SendMessageW, SetBkColor, SetBkMode, SetTextColor,
+    SetWindowSubclass, SetWindowTheme, SystemParametersInfoW, TCIF_TEXT, TCITEMW, TCM_GETCURSEL,
+    TCM_GETITEMCOUNT, TCM_GETITEMRECT, TCM_GETITEMW, TRANSPARENT, UINT, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETFONT,
+    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETICON, WPARAM,
 };
 use super::helpers::{scale_dpi, to_wide};
 
@@ -351,6 +354,185 @@ pub fn install_listview_header_dark_subclass(hwnd_list: HWND) {
             hwnd_list,
             Some(listview_header_dark_subclass_proc),
             LISTVIEW_HEADER_DARK_SUBCLASS_ID,
+            0,
+        );
+    }
+}
+
+const TAB_DARK_SUBCLASS_ID: usize = 0x4E50_0003;
+const CLR_DARK_BORDER: COLORREF = 0x004A_4A4A; // #4A4A4A
+const CLR_DARK_TAB_INACTIVE: COLORREF = 0x0026_2626; // #262626
+
+unsafe extern "system" fn tab_dark_subclass_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    u_id_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    let res = catch_unwind(AssertUnwindSafe(|| unsafe {
+        match msg {
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(tab_dark_subclass_proc), u_id_subclass);
+            }
+            WM_ERASEBKGND => {
+                let snap = current_theme_snapshot();
+                if snap.dark && !snap.high_contrast && snap.bg_brush != 0 {
+                    let mut rc = RECT::default();
+                    if GetClientRect(hwnd, &raw mut rc) != 0 {
+                        FillRect(wparam as isize, &raw const rc, snap.bg_brush);
+                        return 1;
+                    }
+                }
+            }
+            WM_PAINT => {
+                let snap = current_theme_snapshot();
+                if snap.dark && !snap.high_contrast && snap.bg_brush != 0 {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &raw mut ps);
+                    if hdc != 0 {
+                        let mut client = RECT::default();
+                        GetClientRect(hwnd, &raw mut client);
+                        FillRect(hdc, &raw const client, snap.bg_brush);
+
+                        let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
+                        let old_font = if font != 0 {
+                            SelectObject(hdc, font)
+                        } else {
+                            0
+                        };
+                        let border_pen = CreatePen(PS_SOLID, 1, CLR_DARK_BORDER);
+                        let old_pen = if border_pen != 0 {
+                            SelectObject(hdc, border_pen)
+                        } else {
+                            0
+                        };
+                        let inactive_brush = CreateSolidBrush(CLR_DARK_TAB_INACTIVE);
+                        let active_brush = snap.input_bg_brush;
+
+                        let count = SendMessageW(hwnd, TCM_GETITEMCOUNT, 0, 0) as i32;
+                        let cur = SendMessageW(hwnd, TCM_GETCURSEL, 0, 0) as i32;
+                        let focused = GetFocus() == hwnd;
+
+                        // 下端セパレータライン
+                        MoveToEx(hdc, client.left, client.bottom - 1, std::ptr::null_mut());
+                        LineTo(hdc, client.right, client.bottom - 1);
+
+                        SetBkMode(hdc, TRANSPARENT);
+                        for i in 0..count {
+                            let mut item_rc = RECT::default();
+                            if SendMessageW(
+                                hwnd,
+                                TCM_GETITEMRECT,
+                                i as usize,
+                                (&raw mut item_rc) as isize,
+                            ) == 0
+                            {
+                                continue;
+                            }
+                            let is_sel = i == cur;
+                            let fill_rc = RECT {
+                                left: item_rc.left,
+                                top: item_rc.top + if is_sel { 0 } else { 2 },
+                                right: item_rc.right,
+                                bottom: client.bottom - if is_sel { 0 } else { 1 },
+                            };
+                            let brush = if is_sel && active_brush != 0 {
+                                active_brush
+                            } else if inactive_brush != 0 {
+                                inactive_brush
+                            } else {
+                                snap.bg_brush
+                            };
+                            FillRect(hdc, &raw const fill_rc, brush);
+
+                            // 上・左・右の境界線（選択タブは下端を開けて一体表示）
+                            MoveToEx(hdc, fill_rc.left, fill_rc.bottom - 1, std::ptr::null_mut());
+                            LineTo(hdc, fill_rc.left, fill_rc.top);
+                            LineTo(hdc, fill_rc.right - 1, fill_rc.top);
+                            LineTo(hdc, fill_rc.right - 1, fill_rc.bottom - 1);
+                            if !is_sel {
+                                LineTo(hdc, fill_rc.left, fill_rc.bottom - 1);
+                            }
+
+                            let mut buf = [0u16; 64];
+                            let mut tci = TCITEMW {
+                                mask: TCIF_TEXT,
+                                psz_text: buf.as_mut_ptr(),
+                                cch_text_max: buf.len() as i32,
+                                ..Default::default()
+                            };
+                            if SendMessageW(hwnd, TCM_GETITEMW, i as usize, (&raw mut tci) as isize)
+                                != 0
+                            {
+                                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                                SetTextColor(
+                                    hdc,
+                                    if is_sel {
+                                        snap.text_color
+                                    } else {
+                                        snap.muted_text_color
+                                    },
+                                );
+                                let mut text_rc = fill_rc;
+                                DrawTextW(
+                                    hdc,
+                                    buf.as_ptr(),
+                                    len as i32,
+                                    &raw mut text_rc,
+                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                );
+                            }
+                            if is_sel && focused {
+                                let focus_rc = RECT {
+                                    left: fill_rc.left + 3,
+                                    top: fill_rc.top + 3,
+                                    right: fill_rc.right - 3,
+                                    bottom: fill_rc.bottom - 3,
+                                };
+                                DrawFocusRect(hdc, &raw const focus_rc);
+                            }
+                        }
+
+                        if inactive_brush != 0 {
+                            DeleteObject(inactive_brush);
+                        }
+                        if old_pen != 0 {
+                            SelectObject(hdc, old_pen);
+                        }
+                        if border_pen != 0 {
+                            DeleteObject(border_pen);
+                        }
+                        if old_font != 0 {
+                            SelectObject(hdc, old_font);
+                        }
+                        EndPaint(hwnd, &raw const ps);
+                    }
+                    return 0;
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }));
+    match res {
+        Ok(r) => r,
+        Err(_) => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// ダークモード時の `SysTabControl32` 配色を補正するサブクラスを登録する（ハイコントラスト・ライト時は OS 既定描画へ委譲）。
+pub fn install_tab_dark_subclass(hwnd_tab: HWND) {
+    if hwnd_tab == 0 {
+        return;
+    }
+    // SAFETY: WM_NCDESTROY で自動解除される。
+    unsafe {
+        SetWindowSubclass(
+            hwnd_tab,
+            Some(tab_dark_subclass_proc),
+            TAB_DARK_SUBCLASS_ID,
             0,
         );
     }

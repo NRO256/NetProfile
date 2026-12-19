@@ -9,8 +9,8 @@ mod profile_crud;
 #[allow(unused_imports)] // 既存公開シンボル維持（将来の UI 拡張向け）
 pub use adapter::refresh_current_adapter_view;
 pub use adapter::{
-    drain_adapter_load_events, fill_listview_dispinfo, on_adapter_combo_changed,
-    rebuild_profile_list, refresh_adapters,
+    apply_filter_from_edit, clear_filter, drain_adapter_load_events, fill_listview_dispinfo,
+    on_adapter_combo_changed, rebuild_profile_list, refresh_adapters,
 };
 #[allow(unused_imports)] // 既存公開シンボル維持（apply_worker 単体テスト対象）
 pub use apply_worker::{ApplyTargetResolution, resolve_apply_target};

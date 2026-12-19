@@ -15,18 +15,21 @@ use netprofile_lib::validation::validate_profile;
 
 use super::super::a11y::notify_screen_reader;
 use super::super::ffi::{
-    BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, EM_SETSEL, EN_CHANGE, EnableWindow, GetFocus, HFONT,
-    HWND, IDOK, SendMessageW, SetFocus,
+    BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, EM_SETSEL, EN_CHANGE, EnableWindow, GetFocus,
+    GetKeyState, HFONT, HWND, IDOK, LPARAM, LRESULT, NMHDR, SW_HIDE, SW_SHOW, SendMessageW,
+    SetFocus, ShowWindow, TCM_GETCURSEL, TCM_SETCURSEL, TCN_SELCHANGE, VK_CONTROL, VK_MENU, VK_TAB,
+    WPARAM,
 };
 use super::super::helpers::{get_window_dpi, get_window_text, set_window_text};
 use super::modal::{
     ModalCommandResult, ModalHandler, create_modal_window, get_combo_sel, run_modal_loop,
 };
 use layout::{
-    DLG_CLIENT_H, DLG_CLIENT_W, DialogBuilder, IDC_ED_BTN_IMPORT_CUR, IDC_ED_V4_DNS_MODE,
-    IDC_ED_V4_DNS_PRESET, IDC_ED_V4_DNS1, IDC_ED_V4_DNS2, IDC_ED_V4_MODE, IDC_ED_V6_DNS_MODE,
-    IDC_ED_V6_DNS_PRESET, IDC_ED_V6_DNS1, IDC_ED_V6_DNS2, IDC_ED_V6_MODE, build_basic_section,
-    build_footer_buttons, build_ipv4_section, build_ipv6_section,
+    DLG_CLIENT_H, DLG_CLIENT_W, DialogBuilder, IDC_ED_BTN_IMPORT_CUR, IDC_ED_TAB,
+    IDC_ED_V4_DNS_MODE, IDC_ED_V4_DNS_PRESET, IDC_ED_V4_DNS1, IDC_ED_V4_DNS2, IDC_ED_V4_MODE,
+    IDC_ED_V6_DNS_MODE, IDC_ED_V6_DNS_PRESET, IDC_ED_V6_DNS1, IDC_ED_V6_DNS2, IDC_ED_V6_MODE,
+    build_basic_section, build_footer_buttons, build_ipv4_section, build_ipv6_section,
+    build_protocol_tabs, build_summary_bar,
 };
 
 fn find_missing_adapter_guid(
@@ -133,6 +136,11 @@ struct ProfileEditHandler<'a> {
     h_name: HWND,
     h_adapter: HWND,
     h_memo: HWND,
+    h_tab: HWND,
+    h_summary: HWND,
+    active_tab: usize,
+    v4_hwnds: Vec<HWND>,
+    v6_hwnds: Vec<HWND>,
     h_v4_mode: HWND,
     h_v4_addr: HWND,
     h_v4_mask: HWND,
@@ -153,6 +161,63 @@ struct ProfileEditHandler<'a> {
 }
 
 impl ProfileEditHandler<'_> {
+    fn switch_tab(&mut self, dlg: HWND, next_tab: usize, announce_uia: bool) {
+        let tab = if next_tab == 1 { 1 } else { 0 };
+        self.active_tab = tab;
+        if self.h_tab != 0 {
+            // SAFETY: タブ選択状態を同期する。
+            unsafe {
+                SendMessageW(self.h_tab, TCM_SETCURSEL, tab, 0);
+            }
+        }
+        let show_v4 = tab == 0;
+        let show_v6 = tab == 1;
+        // SAFETY: 選択タブのページのみ表示し、非表示タブのコントロールへフォーカスが残らないよう退避する。
+        unsafe {
+            let focused = GetFocus();
+            for &h in &self.v4_hwnds {
+                if !show_v4 && focused == h {
+                    SetFocus(self.h_tab);
+                }
+                ShowWindow(h, if show_v4 { SW_SHOW } else { SW_HIDE });
+            }
+            for &h in &self.v6_hwnds {
+                if !show_v6 && focused == h {
+                    SetFocus(self.h_tab);
+                }
+                ShowWindow(h, if show_v6 { SW_SHOW } else { SW_HIDE });
+            }
+        }
+        if announce_uia {
+            notify_screen_reader(
+                dlg,
+                if tab == 0 {
+                    "IPv4 設定タブに切り替えました。"
+                } else {
+                    "IPv6 設定タブに切り替えました。"
+                },
+            );
+        }
+    }
+
+    fn update_summary_bar(&self) {
+        if self.h_summary == 0 {
+            return;
+        }
+        let v4_ip = index_to_ipv4_mode(get_combo_sel(self.h_v4_mode));
+        let v4_dns = index_to_dns_mode(get_combo_sel(self.h_v4_dns_mode));
+        let v6_ip = index_to_ipv6_mode(get_combo_sel(self.h_v6_mode));
+        let v6_dns = index_to_dns_mode(get_combo_sel(self.h_v6_dns_mode));
+        let summary = format!(
+            "現在の設定要約 — IPv4: {} / DNS: {}  |  IPv6: {} / DNS: {}",
+            v4_ip.label_ja(),
+            v4_dns.label_ja(),
+            v6_ip.label_ja(),
+            v6_dns.label_ja(),
+        );
+        set_window_text(self.h_summary, &summary);
+    }
+
     fn sync_enabled_fields(&self, dlg: HWND, announce_correction: bool) {
         let v4_static = index_to_ipv4_mode(get_combo_sel(self.h_v4_mode)) == Ipv4Mode::Static;
         let v4_dns_mode = index_to_dns_mode(get_combo_sel(self.h_v4_dns_mode));
@@ -210,6 +275,7 @@ impl ProfileEditHandler<'_> {
                 EnableWindow(h, if en { 1 } else { 0 });
             }
         }
+        self.update_summary_bar();
     }
 
     fn populate_from_profile(&self, dlg: HWND, p: &NetworkProfile) {
@@ -356,7 +422,17 @@ impl ProfileEditHandler<'_> {
         }
     }
 
-    fn focus_field(&self, field: &str) {
+    fn focus_field(&mut self, dlg: HWND, field: &str) {
+        let target_tab = match field {
+            "v4_addr" | "v4_mask" | "v4_gw" | "v4_dns_mode" | "v4_dns1" | "v4_dns2" => Some(0),
+            "v6_addr" | "v6_prefix" | "v6_gw" | "v6_dns1" | "v6_dns2" => Some(1),
+            _ => None,
+        };
+        if let Some(tab) = target_tab
+            && self.active_tab != tab
+        {
+            self.switch_tab(dlg, tab, true);
+        }
         let target = match field {
             "name" => self.h_name,
             "memo" => self.h_memo,
@@ -578,8 +654,69 @@ impl ModalHandler for ProfileEditHandler<'_> {
         ModalCommandResult::Unhandled
     }
 
-    fn focus_field_by_name(&mut self, field: &'static str) {
-        self.focus_field(field);
+    fn on_notify(&mut self, dlg: HWND, lparam: LPARAM) -> Option<LRESULT> {
+        if lparam == 0 {
+            return None;
+        }
+        // SAFETY: WM_NOTIFY の lparam は NMHDR ポインタ。
+        let hdr = unsafe { &*(lparam as *const NMHDR) };
+        if hdr.id_from == IDC_ED_TAB as usize && hdr.code == TCN_SELCHANGE {
+            // SAFETY: タブの現在選択インデックスを取得する。
+            let sel = unsafe { SendMessageW(self.h_tab, TCM_GETCURSEL, 0, 0) };
+            let next = if sel == 1 { 1 } else { 0 };
+            self.switch_tab(dlg, next, true);
+            return Some(0);
+        }
+        None
+    }
+
+    fn on_keydown(&mut self, dlg: HWND, wparam: WPARAM) -> bool {
+        if wparam == VK_TAB {
+            // SAFETY: Ctrl+Tab / Ctrl+Shift+Tab で IPv4 / IPv6 タブを切り替える。
+            let ctrl = unsafe { GetKeyState(VK_CONTROL) < 0 };
+            let alt = unsafe { GetKeyState(VK_MENU) < 0 };
+            if ctrl && !alt {
+                let next = (self.active_tab + 1) % 2;
+                self.switch_tab(dlg, next, true);
+                // SAFETY: タブ自体へフォーカスを移す。
+                unsafe {
+                    SetFocus(self.h_tab);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn on_syskeydown(&mut self, dlg: HWND, wparam: WPARAM) -> bool {
+        // SAFETY: Alt+4 / Alt+6 で該当タブへ切り替え、モードコンボへフォーカスする。
+        let (alt, ctrl) = unsafe { (GetKeyState(VK_MENU) < 0, GetKeyState(VK_CONTROL) < 0) };
+        if !alt || ctrl {
+            return false;
+        }
+        match wparam {
+            0x34 => {
+                // Alt+4: IPv4 タブ
+                self.switch_tab(dlg, 0, true);
+                unsafe {
+                    SetFocus(self.h_v4_mode);
+                }
+                true
+            }
+            0x36 => {
+                // Alt+6: IPv6 タブ
+                self.switch_tab(dlg, 1, true);
+                unsafe {
+                    SetFocus(self.h_v6_mode);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn focus_field_by_name(&mut self, dlg: HWND, field: &'static str) {
+        self.focus_field(dlg, field);
     }
 
     fn on_confirm_accepted(&mut self) {
@@ -617,8 +754,10 @@ pub fn prompt_edit_profile(
     let b = DialogBuilder { dlg, font, dpi };
     let (h_name, h_adapter, h_memo) =
         build_basic_section(&b, adapters, missing_adapter_guid.as_deref());
+    let h_tab = build_protocol_tabs(&b);
     let v4 = build_ipv4_section(&b);
     let v6 = build_ipv6_section(&b);
+    let h_summary = build_summary_bar(&b);
     build_footer_buttons(&b, current_adapter.is_some());
 
     let mut handler = ProfileEditHandler {
@@ -632,6 +771,11 @@ pub fn prompt_edit_profile(
         h_name,
         h_adapter,
         h_memo,
+        h_tab,
+        h_summary,
+        active_tab: 0,
+        v4_hwnds: v4.page_hwnds,
+        v6_hwnds: v6.page_hwnds,
         h_v4_mode: v4.mode,
         h_v4_addr: v4.addr,
         h_v4_mask: v4.mask_or_prefix,
@@ -651,6 +795,7 @@ pub fn prompt_edit_profile(
         h_v6_dns2: v6.dns2,
     };
     handler.populate_from_profile(dlg, initial);
+    handler.switch_tab(dlg, 0, false);
     run_modal_loop(parent, dlg, h_name, &mut handler);
     handler.result
 }

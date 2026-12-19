@@ -194,6 +194,42 @@ impl Default for LVITEMW {
 }
 
 #[repr(C)]
+pub struct TCITEMW {
+    pub mask: UINT,
+    pub dw_state: DWORD,
+    pub dw_state_mask: DWORD,
+    pub psz_text: *mut u16,
+    pub cch_text_max: i32,
+    pub i_image: i32,
+    pub l_param: LPARAM,
+}
+
+impl Default for TCITEMW {
+    fn default() -> Self {
+        Self {
+            mask: 0,
+            dw_state: 0,
+            dw_state_mask: 0,
+            psz_text: std::ptr::null_mut(),
+            cch_text_max: 0,
+            i_image: -1,
+            l_param: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PAINTSTRUCT {
+    pub hdc: HDC,
+    pub f_erase: i32,
+    pub rc_paint: RECT,
+    pub f_restore: i32,
+    pub f_inc_update: i32,
+    pub rgb_reserved: [u8; 32],
+}
+
+#[repr(C)]
 pub struct NMLVDISPINFOW {
     pub hdr: NMHDR,
     pub item: LVITEMW,
@@ -422,5 +458,14 @@ mod tests {
     #[test]
     fn test_guid_size() {
         assert_eq!(size_of::<GUID>(), 16);
+    }
+
+    #[test]
+    fn test_tcitemw_and_paintstruct_x64_layout() {
+        assert_eq!(size_of::<TCITEMW>(), 40);
+        assert_eq!(offset_of!(TCITEMW, psz_text), 16);
+        assert_eq!(offset_of!(TCITEMW, cch_text_max), 24);
+        assert_eq!(size_of::<PAINTSTRUCT>(), 72);
+        assert_eq!(offset_of!(PAINTSTRUCT, rc_paint), 12);
     }
 }

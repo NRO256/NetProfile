@@ -4,8 +4,8 @@
 
 use super::actions;
 use super::ffi::{
-    EM_SETSEL, GetFocus, GetKeyState, MSG, SendMessageW, VK_CONTROL, VK_DELETE, VK_DOWN, VK_F2,
-    VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SYSKEYDOWN,
+    EM_SETSEL, GetFocus, GetKeyState, MSG, SendMessageW, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_ESCAPE, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 use super::state::with_state;
 
@@ -14,9 +14,18 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
         return false;
     }
 
-    let (is_busy, list_hwnd, edit_hwnd) =
-        with_state(|s| (s.is_busy, s.hwnd_list_profiles, s.hwnd_edit_current))
-            .unwrap_or((true, 0, 0));
+    let (is_busy, list_hwnd, edit_hwnd, filter_hwnd, filter_active, has_filtered_rows) =
+        with_state(|s| {
+            (
+                s.is_busy,
+                s.hwnd_list_profiles,
+                s.hwnd_edit_current,
+                s.hwnd_edit_filter,
+                s.is_filter_active(),
+                !s.filtered_indices.is_empty(),
+            )
+        })
+        .unwrap_or((true, 0, 0, 0, false, false));
     if is_busy {
         return false;
     }
@@ -32,6 +41,7 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
     };
     let on_list = focus == list_hwnd && list_hwnd != 0;
     let on_edit = focus == edit_hwnd && edit_hwnd != 0;
+    let on_filter = focus == filter_hwnd && filter_hwnd != 0;
 
     // AltGr (Ctrl+Alt) 誤爆防止
     if ctrl && alt {
@@ -39,11 +49,45 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
     }
 
     match msg.wparam {
-        0x41 if on_edit && ctrl && !alt && !shift => {
-            // Ctrl+A: 現在設定 EDIT の全選択
+        0x46 if ctrl && !alt && !shift && filter_hwnd != 0 => {
+            // Ctrl+F: 絞り込み入力欄へフォーカス＋全選択
+            // SAFETY: 有効な EDIT ハンドルへのフォーカス移動と EM_SETSEL 送信。
+            unsafe {
+                SetFocus(filter_hwnd);
+                SendMessageW(filter_hwnd, EM_SETSEL, 0, -1);
+            }
+            true
+        }
+        0x41 if (on_edit || on_filter) && ctrl && !alt && !shift => {
+            // Ctrl+A: 現在設定 EDIT または絞り込み EDIT の全選択
+            let target = if on_filter { filter_hwnd } else { edit_hwnd };
             // SAFETY: 有効な EDIT ハンドルへの EM_SETSEL 送信。
             unsafe {
-                SendMessageW(edit_hwnd, EM_SETSEL, 0, -1);
+                SendMessageW(target, EM_SETSEL, 0, -1);
+            }
+            true
+        }
+        VK_ESCAPE if !ctrl && !alt && !shift && (on_filter || (on_list && filter_active)) => {
+            if filter_active {
+                actions::clear_filter(true);
+                true
+            } else if on_filter && list_hwnd != 0 {
+                // SAFETY: 空の絞り込み欄で Esc を押した場合は一覧へフォーカス移動。
+                unsafe {
+                    SetFocus(list_hwnd);
+                }
+                true
+            } else {
+                false
+            }
+        }
+        VK_RETURN | VK_DOWN if on_filter && !ctrl && !alt && !shift => {
+            actions::apply_filter_from_edit(false);
+            if has_filtered_rows && list_hwnd != 0 {
+                // SAFETY: 一致結果がある場合は一覧へフォーカスを移す。
+                unsafe {
+                    SetFocus(list_hwnd);
+                }
             }
             true
         }
@@ -63,11 +107,11 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
             actions::action_delete_profile();
             true
         }
-        VK_UP if on_list && alt && !ctrl && !shift => {
+        VK_UP if on_list && alt && !ctrl && !shift && !filter_active => {
             actions::action_move_profile(true);
             true
         }
-        VK_DOWN if on_list && alt && !ctrl && !shift => {
+        VK_DOWN if on_list && alt && !ctrl && !shift && !filter_active => {
             actions::action_move_profile(false);
             true
         }
@@ -91,8 +135,8 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
             actions::action_copy_current_adapter();
             true
         }
-        0x5A if ctrl && !alt && !shift => {
-            // Ctrl+Z
+        0x5A if !on_filter && ctrl && !alt && !shift => {
+            // Ctrl+Z（絞り込み入力欄では EDIT 標準のアンドゥを優先する）
             actions::action_restore_last_snapshot();
             true
         }

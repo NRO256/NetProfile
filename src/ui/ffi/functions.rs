@@ -5,8 +5,8 @@
 use std::ffi::c_void;
 
 use super::structs::{
-    GUID, INITCOMMONCONTROLSEX, LOGFONTW, MONITORINFO, MSG, OPENFILENAMEW, RECT, SHELLEXECUTEINFOW,
-    SIZE, WINDOWPLACEMENT, WNDCLASSEXW,
+    GUID, INITCOMMONCONTROLSEX, LOGFONTW, MONITORINFO, MSG, OPENFILENAMEW, PAINTSTRUCT, RECT,
+    SHELLEXECUTEINFOW, SIZE, WINDOWPLACEMENT, WNDCLASSEXW,
 };
 use super::types::{
     ATOM, BOOL, COLORREF, DWORD, HANDLE, HBRUSH, HCURSOR, HDC, HFONT, HGDIOBJ, HGLOBAL, HICON,
@@ -136,6 +136,9 @@ unsafe extern "system" {
     ) -> HANDLE;
     pub fn GetSystemMetrics(n_index: i32) -> i32;
     pub fn FillRect(h_dc: HDC, lprc: *const RECT, hbr: HBRUSH) -> i32;
+    pub fn DrawFocusRect(h_dc: HDC, lprc: *const RECT) -> BOOL;
+    pub fn BeginPaint(h_wnd: HWND, lp_paint: *mut PAINTSTRUCT) -> HDC;
+    pub fn EndPaint(h_wnd: HWND, lp_paint: *const PAINTSTRUCT) -> BOOL;
     pub fn DrawTextW(
         hdc: HDC,
         lpch_text: *const u16,
@@ -214,6 +217,9 @@ unsafe extern "system" {
     pub fn SetBkColor(hdc: HDC, color: COLORREF) -> COLORREF;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
     pub fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
+    pub fn CreatePen(i_style: i32, c_width: i32, color: COLORREF) -> HGDIOBJ;
+    pub fn MoveToEx(hdc: HDC, x: i32, y: i32, lppt: *mut super::structs::POINT) -> BOOL;
+    pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
 }
 
 #[link(name = "dwmapi")]
