@@ -30,4 +30,5 @@ jobs:
           cargo test --lib
           cargo test --bin netprofile
           cargo test --test v020_brushup
+          cargo test --test v050_brushup
           cargo test --bin netprofile-apply --no-run

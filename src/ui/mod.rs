@@ -45,9 +45,7 @@ use helpers::{
 };
 use layout::relayout;
 use shortcuts::handle_pre_translate_key;
-use state::{
-    AppInitParams, AppState, format_window_title, set_app_state, with_state_mut,
-};
+use state::{AppInitParams, AppState, format_window_title, set_app_state, with_state_mut};
 use theme::{
     apply_control_theme, apply_explorer_theme, apply_window_dark_titlebar, create_ui_font,
     install_listview_header_dark_subclass, load_app_icons, refresh_theme_snapshot,
