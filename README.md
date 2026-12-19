@@ -6,8 +6,8 @@
 - 公開ポータルサイト: https://nro256.github.io/portal/
 - 配布元: https://github.com/NRO256/NetProfile/releases
 - 実行ファイル構成:
-  - `netprofile.exe`（UI 本体・CLI 直接適用、725,504 バイト / 約 709 KB、通常ユーザー権限・CRT 静的リンク）
-  - `netprofile-apply.exe`（特権設定適用ワーカー、476,672 バイト / 約 465 KB、管理者権限・CRT 静的リンク）
+  - `netprofile.exe`（UI 本体・CLI 直接適用、724,992 バイト / 約 708 KB、通常ユーザー権限・CRT 静的リンク）
+  - `netprofile-apply.exe`（特権設定適用ワーカー、476,672 バイト / 約 466 KB、管理者権限・CRT 静的リンク）
 
 ## 1. 概要と特徴
 NetProfile は、Windows のネットワークアダプタにおける IPv4 / IPv6 の構成（IP アドレス、サブネットマスク／プレフィックス長、デフォルトゲートウェイ、DNS サーバー）を、「自宅」「職場」などの登録地点ごとのプロファイルとして管理し、安全に切り替えできるツールです。

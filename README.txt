@@ -23,8 +23,8 @@
     - netprofile.exe（UI 本体・CLI 直接適用）: 標準ユーザー権限
     - netprofile-apply.exe（設定適用ワーカー）: 管理者権限（UAC）
   - 実行ファイル実測サイズ:
-    - netprofile.exe: 725,504 バイト（約 709 KB）
-    - netprofile-apply.exe: 476,672 バイト（約 465 KB）
+    - netprofile.exe: 724,992 バイト（約 708 KB）
+    - netprofile-apply.exe: 476,672 バイト（約 466 KB）
   - 依存ランタイム: なし（CRT 静的リンクにより単体動作）
   - 対応スクリーンリーダー: NVDA、PC-Talker、Windows ナレーター等
   - 任意連携ツール: Windows 標準の netsh.exe（System32 配下）

@@ -287,9 +287,13 @@ pub(super) fn build_protocol_tabs(b: &DialogBuilder) -> HWND {
     tab
 }
 
+/// IPv4 / IPv6 タブで共有するプロトコル設定グループボックスを生成する（`WS_EX_TRANSPARENT` 重複防止）。
+pub(super) fn build_protocol_group(b: &DialogBuilder) -> HWND {
+    b.group("IPv4 設定", GROUP_X, GROUP_Y, GROUP_W, GROUP_H)
+}
+
 pub(super) fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
     let mut page_hwnds = Vec::with_capacity(20);
-    page_hwnds.push(b.group("IPv4 設定", GROUP_X, GROUP_Y, GROUP_W, GROUP_H));
 
     // 左列（IP 設定一式）を Tab 順で連続生成
     page_hwnds.push(b.label(
@@ -425,7 +429,6 @@ pub(super) fn build_ipv4_section(b: &DialogBuilder) -> ProtoFields {
 
 pub(super) fn build_ipv6_section(b: &DialogBuilder) -> ProtoFields {
     let mut page_hwnds = Vec::with_capacity(20);
-    page_hwnds.push(b.group("IPv6 設定", GROUP_X, GROUP_Y, GROUP_W, GROUP_H));
 
     // 左列（IPv6 設定一式）を Tab 順で連続生成
     page_hwnds.push(b.label(

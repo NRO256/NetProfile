@@ -16,9 +16,9 @@ use netprofile_lib::validation::validate_profile;
 use super::super::a11y::notify_screen_reader;
 use super::super::ffi::{
     BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, EM_SETSEL, EN_CHANGE, EnableWindow, GetFocus,
-    GetKeyState, HFONT, HWND, IDOK, LPARAM, LRESULT, NMHDR, SW_HIDE, SW_SHOW, SendMessageW,
-    SetFocus, ShowWindow, TCM_GETCURSEL, TCM_SETCURSEL, TCN_SELCHANGE, VK_CONTROL, VK_MENU, VK_TAB,
-    WPARAM,
+    GetKeyState, HFONT, HWND, IDOK, InvalidateRect, LPARAM, LRESULT, NMHDR, SW_HIDE, SW_SHOW,
+    SendMessageW, SetFocus, ShowWindow, TCM_GETCURSEL, TCM_SETCURSEL, TCN_SELCHANGE, UpdateWindow,
+    VK_CONTROL, VK_MENU, VK_TAB, WPARAM,
 };
 use super::super::helpers::{get_window_dpi, get_window_text, set_window_text};
 use super::modal::{
@@ -29,7 +29,7 @@ use layout::{
     IDC_ED_V4_DNS_MODE, IDC_ED_V4_DNS_PRESET, IDC_ED_V4_DNS1, IDC_ED_V4_DNS2, IDC_ED_V4_MODE,
     IDC_ED_V6_DNS_MODE, IDC_ED_V6_DNS_PRESET, IDC_ED_V6_DNS1, IDC_ED_V6_DNS2, IDC_ED_V6_MODE,
     build_basic_section, build_footer_buttons, build_ipv4_section, build_ipv6_section,
-    build_protocol_tabs, build_summary_bar,
+    build_protocol_group, build_protocol_tabs, build_summary_bar,
 };
 
 fn find_missing_adapter_guid(
@@ -137,6 +137,7 @@ struct ProfileEditHandler<'a> {
     h_adapter: HWND,
     h_memo: HWND,
     h_tab: HWND,
+    h_proto_group: HWND,
     h_summary: HWND,
     active_tab: usize,
     v4_hwnds: Vec<HWND>,
@@ -186,6 +187,23 @@ impl ProfileEditHandler<'_> {
                     SetFocus(self.h_tab);
                 }
                 ShowWindow(h, if show_v6 { SW_SHOW } else { SW_HIDE });
+            }
+            if self.h_proto_group != 0 {
+                set_window_text(
+                    self.h_proto_group,
+                    if show_v4 {
+                        "IPv4 設定"
+                    } else {
+                        "IPv6 設定"
+                    },
+                );
+            }
+            // 親背景と共有グループボックス枠を確実に再描画する。
+            InvalidateRect(dlg, std::ptr::null(), 1);
+            UpdateWindow(dlg);
+            if self.h_proto_group != 0 {
+                InvalidateRect(self.h_proto_group, std::ptr::null(), 1);
+                UpdateWindow(self.h_proto_group);
             }
         }
         if announce_uia {
@@ -755,6 +773,7 @@ pub fn prompt_edit_profile(
     let (h_name, h_adapter, h_memo) =
         build_basic_section(&b, adapters, missing_adapter_guid.as_deref());
     let h_tab = build_protocol_tabs(&b);
+    let h_proto_group = build_protocol_group(&b);
     let v4 = build_ipv4_section(&b);
     let v6 = build_ipv6_section(&b);
     let h_summary = build_summary_bar(&b);
@@ -772,6 +791,7 @@ pub fn prompt_edit_profile(
         h_adapter,
         h_memo,
         h_tab,
+        h_proto_group,
         h_summary,
         active_tab: 0,
         v4_hwnds: v4.page_hwnds,
