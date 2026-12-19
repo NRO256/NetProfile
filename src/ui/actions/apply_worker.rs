@@ -2,8 +2,9 @@
 
 use std::sync::mpsc;
 
-use netprofile_lib::config::{SnapshotStore, write_error_log};
+use netprofile_lib::config::{RestoreSnapshotChoice, SnapshotStore, write_error_log};
 use netprofile_lib::model::{ApplyTask, NetworkAdapterInfo, NetworkProfile};
+use netprofile_lib::net::applier::format_apply_diff_preview;
 use netprofile_lib::net::ipc::{encode_apply_args, encode_restore_args};
 
 use super::super::ffi::{
@@ -89,12 +90,11 @@ pub fn action_apply_selected_profile() {
     let target_adapter = match resolution {
         ApplyTargetResolution::Matched(adapter) => {
             if confirm {
+                let preview_crlf = format_apply_diff_preview(&adapter, &prof).replace('\n', "\r\n");
                 let body = format!(
-                    "以下のプロファイルを適用しますか？\r\n\r\nプロファイル: {}\r\n対象アダプタ: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
+                    "以下のプロファイルを適用しますか？\r\n\r\nプロファイル: {}\r\n対象アダプタ: {}\r\n\r\n[変更内容のプレビュー (現在 → 適用後)]\r\n{preview_crlf}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
                     prof.name,
-                    adapter.display_label(),
-                    prof.ipv4.summary(),
-                    prof.ipv6.summary()
+                    adapter.display_label()
                 );
                 if !ask_confirm_default_no(hwnd, "プロファイル適用の確認", &body) {
                     return;
@@ -106,13 +106,12 @@ pub fn action_apply_selected_profile() {
             preferred,
             selected,
         } => {
+            let preview_crlf = format_apply_diff_preview(&preferred, &prof).replace('\n', "\r\n");
             let body = format!(
-                "現在選択中のアダプタと、プロファイルに紐付けられたアダプタが異なります。\r\n\r\nプロファイル: {}\r\n現在の選択: {}\r\n紐付け先: {}\r\nIPv4: {}\r\nIPv6: {}\r\n\r\n紐付け先のアダプタ「{}」へ適用しますか？\r\n※管理者権限の確認（UAC）が表示されます。",
+                "現在選択中のアダプタと、プロファイルに紐付けられたアダプタが異なります。\r\n\r\nプロファイル: {}\r\n現在の選択: {}\r\n紐付け先: {}\r\n\r\n[変更内容のプレビュー (現在 → 適用後)]\r\n{preview_crlf}\r\n\r\n紐付け先のアダプタ「{}」へ適用しますか？\r\n※管理者権限の確認（UAC）が表示されます。",
                 prof.name,
                 selected.display_label(),
                 preferred.display_label(),
-                prof.ipv4.summary(),
-                prof.ipv6.summary(),
                 preferred.friendly_name
             );
             if !ask_confirm_default_no(hwnd, "紐付けアダプタへの適用確認", &body) {
@@ -144,19 +143,31 @@ pub fn action_apply_selected_profile() {
     );
 }
 
-/// `last_snapshot.ini` に記録された直前の状態へ非同期 UAC 復元する。
+/// `last_snapshot.ini` に記録された直前の状態（現在選択中アダプタ優先）へ非同期 UAC 復元する。
 pub fn action_restore_last_snapshot() {
     let prep = with_state(|s| {
         if s.is_busy {
             return None;
         }
-        let snap = s.last_snapshot.clone()?;
-        Some((s.hwnd_main, snap))
+        let selected_guid = s.selected_adapter().map(|a| a.adapter_guid.as_str());
+        let choice = s.snapshot_history.resolve_for_restore(selected_guid)?;
+        Some((s.hwnd_main, choice))
     })
     .flatten();
 
-    let Some((hwnd, snap)) = prep else {
+    let Some((hwnd, choice)) = prep else {
         return;
+    };
+
+    let (header_msg, snap) = match choice {
+        RestoreSnapshotChoice::MatchedAdapter(snap) => (
+            "選択中アダプタの直前のネットワーク状態へ復元しますか？",
+            snap,
+        ),
+        RestoreSnapshotChoice::FallbackLatest(snap) => (
+            "現在選択中のアダプタには直前スナップショットがありません。\r\n代わりに全体で最新のスナップショット（別アダプタ）へ復元しますか？",
+            snap,
+        ),
     };
 
     let captured = if snap.captured_at.trim().is_empty() {
@@ -166,7 +177,7 @@ pub fn action_restore_last_snapshot() {
     };
     let summary_crlf = snap.format_summary().replace('\n', "\r\n");
     let body = format!(
-        "直前のネットワーク状態へ復元しますか？\r\n\r\n対象アダプタ: {} ({})\r\n取得日時: {captured}\r\n{summary_crlf}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
+        "{header_msg}\r\n\r\n対象アダプタ: {} ({})\r\n取得日時: {captured}\r\n{summary_crlf}\r\n\r\n※管理者権限の確認（UAC）が表示されます。",
         snap.adapter_name, snap.adapter_guid
     );
     if !ask_confirm_default_no(hwnd, "直前の状態へ戻す確認", &body) {
@@ -258,13 +269,12 @@ pub fn drain_worker_events() {
                             if let Some(snap_ini) = &report.snapshot_ini
                                 && let Some(snap) = SnapshotStore::parse(snap_ini)
                             {
-                                if let Err(e) =
-                                    SnapshotStore::save_to_path(&snap, &s.snapshot_path())
+                                s.snapshot_history.upsert(snap);
+                                if let Err(e) = s.snapshot_history.save_to_path(&s.snapshot_path())
                                 {
                                     write_error_log(&format!("last_snapshot.ini 保存失敗: {e}"));
                                     snapshot_save_err = Some(e);
                                 }
-                                s.last_snapshot = Some(snap);
                             }
                             let (status_msg, has_warning) = apply_snapshot_save_warning(
                                 &mut report,

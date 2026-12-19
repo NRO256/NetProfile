@@ -9,7 +9,7 @@ pub mod snapshot_store;
 
 pub use app_config::AppConfig;
 pub use profile_store::{ProfileStore, profile_from_adapter};
-pub use snapshot_store::SnapshotStore;
+pub use snapshot_store::{RestoreSnapshotChoice, SnapshotHistory, SnapshotStore};
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

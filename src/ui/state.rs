@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-use netprofile_lib::config::{AppConfig, ProfileStore, write_error_log};
-use netprofile_lib::model::{ApplyReport, ApplyStepProgress, NetworkAdapterInfo, SnapshotRecord};
+use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotHistory, write_error_log};
+use netprofile_lib::model::{ApplyReport, ApplyStepProgress, NetworkAdapterInfo};
 
 use super::a11y::notify_screen_reader;
 use super::controls::{MenuSyncState, sync_menu_states};
@@ -99,7 +99,7 @@ pub struct AppInitParams {
     pub is_fallback_dir: bool,
     pub config: AppConfig,
     pub store: ProfileStore,
-    pub last_snapshot: Option<SnapshotRecord>,
+    pub snapshot_history: SnapshotHistory,
 }
 
 pub struct AppState {
@@ -112,7 +112,7 @@ pub struct AppState {
     pub is_fallback_dir: bool,
     pub config: AppConfig,
     pub store: ProfileStore,
-    pub last_snapshot: Option<SnapshotRecord>,
+    pub snapshot_history: SnapshotHistory,
     pub adapters: Vec<NetworkAdapterInfo>,
     pub selected_adapter_idx: Option<usize>,
     pub is_busy: bool,
@@ -232,7 +232,7 @@ impl AppState {
         let has_sel = sel.is_some();
         let can_up = sel.is_some_and(|i| i > 0);
         let can_down = sel.is_some_and(|i| i + 1 < self.store.profiles.len());
-        let has_snap = self.last_snapshot.is_some();
+        let has_snap = !self.snapshot_history.is_empty();
 
         let items = [
             (self.hwnd_combo_adapter, !self.is_busy),
@@ -379,7 +379,7 @@ impl AppState {
             is_fallback_dir: params.is_fallback_dir,
             config: params.config,
             store: params.store,
-            last_snapshot: params.last_snapshot,
+            snapshot_history: params.snapshot_history,
             adapters: Vec::new(),
             selected_adapter_idx: None,
             is_busy: false,

@@ -10,8 +10,9 @@ pub use verify::verify_applied_profile;
 
 use std::net::Ipv4Addr;
 
-use crate::model::{ApplyReport, NetworkAdapterInfo};
+use crate::model::{ApplyReport, DnsMode, Ipv4Mode, Ipv6Mode, NetworkAdapterInfo, NetworkProfile};
 use crate::net::{NetError, NetworkBackend, netsh};
+use crate::validation::ipv4_mask_to_prefix;
 
 #[cfg(windows)]
 #[allow(clippy::upper_case_acronyms)]
@@ -164,6 +165,197 @@ pub(super) fn now_timestamp_string() -> String {
     format_current_local_timestamp()
 }
 
+/// 適用前確認ダイアログ（GUI・CLI 共通）向けに「現在 → 適用後」の差分プレビュー文字列を生成する。
+pub fn format_apply_diff_preview(current: &NetworkAdapterInfo, profile: &NetworkProfile) -> String {
+    let cur_v4_ip = format_current_v4_ip(current);
+    let nxt_v4_ip = format_next_v4_ip(&profile.ipv4);
+    let cur_v4_dns = format_current_dns(
+        &current.ipv4_dns_servers,
+        current.ipv4_static_dns_configured,
+    );
+    let nxt_v4_dns = format_next_dns(
+        profile.ipv4.dns_mode,
+        profile.ipv4.primary_dns,
+        profile.ipv4.secondary_dns,
+    );
+
+    let cur_v6_ip = format_current_v6_ip(current);
+    let nxt_v6_ip = format_next_v6_ip(&profile.ipv6);
+    let cur_v6_dns = format_current_dns(
+        &current.ipv6_dns_servers,
+        current.ipv6_static_dns_configured,
+    );
+    let nxt_v6_dns = format_next_dns(
+        profile.ipv6.dns_mode,
+        profile.ipv6.primary_dns,
+        profile.ipv6.secondary_dns,
+    );
+
+    let mut lines = vec![
+        format!("IPv4 アドレス: {cur_v4_ip} → {nxt_v4_ip}"),
+        format!("IPv4 DNS: {cur_v4_dns} → {nxt_v4_dns}"),
+        format!("IPv6 アドレス: {cur_v6_ip} → {nxt_v6_ip}"),
+        format!("IPv6 DNS: {cur_v6_dns} → {nxt_v6_dns}"),
+    ];
+
+    if profile.ipv6.ip_mode == Ipv6Mode::Static {
+        lines.push(
+            "注意: 固定 IPv6 適用時は既存の非リンクローカル IPv6 アドレス・静的ルートを削除し、ルーター探索 (RA) を無効化します。"
+                .to_string(),
+        );
+    } else if profile.ipv6.ip_mode == Ipv6Mode::Auto
+        && (!current.ipv6_addresses.is_empty() || !current.ipv6_gateways.is_empty())
+    {
+        lines.push(
+            "注意: IPv6 自動取得への切替時は既存の静的 IPv6 アドレス・静的ルートを整理し、ルーター探索 (RA) を有効化します。"
+                .to_string(),
+        );
+    }
+    if !current.oper_up {
+        lines.push(
+            "注意: 対象アダプタは現在未接続のため、OS 構成ストアへオフライン反映します。"
+                .to_string(),
+        );
+    }
+    if profile.is_all_unchanged() {
+        lines.push(
+            "注意: すべての項目が「変更しない」のため、ネットワーク設定は変更されません。"
+                .to_string(),
+        );
+    }
+
+    lines.join("\n")
+}
+
+fn format_current_v4_ip(current: &NetworkAdapterInfo) -> String {
+    let mode = if current.ipv4_dhcp_enabled {
+        "DHCP"
+    } else {
+        "固定"
+    };
+    let addr_part = if let Some((ip, prefix)) = current.ipv4_addresses.first() {
+        if current.ipv4_addresses.len() == 1 {
+            format!("{ip}/{prefix}")
+        } else {
+            format!("{ip}/{prefix} (計{}件)", current.ipv4_addresses.len())
+        }
+    } else {
+        "なし".to_string()
+    };
+    let gw_part = format_opt_gws(&current.ipv4_gateways);
+    format!("{mode} {addr_part} (GW: {gw_part})")
+}
+
+fn format_next_v4_ip(v4: &crate::model::Ipv4Profile) -> String {
+    match v4.ip_mode {
+        Ipv4Mode::Unchanged => "変更なし".to_string(),
+        Ipv4Mode::Dhcp => "DHCP (自動取得)".to_string(),
+        Ipv4Mode::Static => {
+            let addr = match (v4.address, v4.subnet_mask) {
+                (Some(ip), Some(mask)) => match ipv4_mask_to_prefix(mask) {
+                    Some(pref) => format!("{ip}/{pref}"),
+                    None => format!("{ip}/{mask}"),
+                },
+                (Some(ip), None) => ip.to_string(),
+                _ => "未設定".to_string(),
+            };
+            let gw = v4
+                .gateway
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "なし".to_string());
+            format!("固定 {addr} (GW: {gw})")
+        }
+    }
+}
+
+fn format_current_v6_ip(current: &NetworkAdapterInfo) -> String {
+    let mode = if current.ipv6_has_manual_address {
+        "手動含む"
+    } else if !current.ipv6_addresses.is_empty() {
+        "自動"
+    } else {
+        "なし"
+    };
+    let addr_part = if let Some((ip, prefix)) = current.ipv6_addresses.first() {
+        if current.ipv6_addresses.len() == 1 {
+            format!("{ip}/{prefix}")
+        } else {
+            format!("{ip}/{prefix} (計{}件)", current.ipv6_addresses.len())
+        }
+    } else {
+        "なし".to_string()
+    };
+    let gw_part = format_opt_gws(&current.ipv6_gateways);
+    format!("{mode} {addr_part} (GW: {gw_part})")
+}
+
+fn format_next_v6_ip(v6: &crate::model::Ipv6Profile) -> String {
+    match v6.ip_mode {
+        Ipv6Mode::Unchanged => "変更なし".to_string(),
+        Ipv6Mode::Auto => "自動取得 (SLAAC/DHCPv6・RA有効化)".to_string(),
+        Ipv6Mode::Static => {
+            let addr = match (v6.address, v6.prefix_length) {
+                (Some(ip), Some(pref)) => format!("{ip}/{pref}"),
+                (Some(ip), None) => ip.to_string(),
+                _ => "未設定".to_string(),
+            };
+            let gw = v6
+                .gateway
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "なし".to_string());
+            format!("固定 {addr} (GW: {gw})")
+        }
+    }
+}
+
+fn format_current_dns<T: std::fmt::Display>(
+    servers: &[T],
+    static_configured: Option<bool>,
+) -> String {
+    let origin = match static_configured {
+        Some(true) => "手動",
+        Some(false) => "自動",
+        None => "不明",
+    };
+    if servers.is_empty() {
+        format!("{origin} (なし)")
+    } else {
+        let joined = servers
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{origin} ({joined})")
+    }
+}
+
+fn format_next_dns<T: std::fmt::Display>(
+    mode: DnsMode,
+    primary: Option<T>,
+    secondary: Option<T>,
+) -> String {
+    match mode {
+        DnsMode::Unchanged => "変更なし".to_string(),
+        DnsMode::Auto => "自動取得".to_string(),
+        DnsMode::Manual => match (primary, secondary) {
+            (Some(d1), Some(d2)) => format!("手動 ({d1}, {d2})"),
+            (Some(d1), None) => format!("手動 ({d1})"),
+            _ => "手動 (未設定)".to_string(),
+        },
+    }
+}
+
+fn format_opt_gws<T: std::fmt::Display>(gws: &[T]) -> String {
+    if gws.is_empty() {
+        "なし".to_string()
+    } else {
+        gws.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 #[cfg(test)]
 pub(super) mod test_support {
     use super::*;
@@ -238,5 +430,67 @@ mod tests {
                 assert!(b.is_ascii_digit(), "unexpected char at {idx}: {ts}");
             }
         }
+    }
+
+    #[test]
+    fn test_format_apply_diff_preview_covers_modes_and_warnings() {
+        use crate::model::{Ipv4Profile, Ipv6Profile};
+        let mut current = test_support::mock_adapter();
+        current.ipv4_static_dns_configured = Some(false);
+        current.ipv6_static_dns_configured = Some(false);
+
+        let prof_static = NetworkProfile {
+            id: "static_all".into(),
+            name: "固定切替".into(),
+            ipv4: Ipv4Profile {
+                ip_mode: Ipv4Mode::Static,
+                address: Some(Ipv4Addr::new(10, 0, 0, 50)),
+                subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+                gateway: Some(Ipv4Addr::new(10, 0, 0, 1)),
+                dns_mode: DnsMode::Manual,
+                primary_dns: Some(Ipv4Addr::new(1, 1, 1, 1)),
+                secondary_dns: Some(Ipv4Addr::new(8, 8, 8, 8)),
+            },
+            ipv6: Ipv6Profile {
+                ip_mode: Ipv6Mode::Static,
+                address: Some("fd00::99".parse().unwrap()),
+                prefix_length: Some(64),
+                gateway: Some("fe80::1".parse().unwrap()),
+                dns_mode: DnsMode::Manual,
+                primary_dns: Some("2606:4700:4700::1111".parse().unwrap()),
+                secondary_dns: None,
+            },
+            ..Default::default()
+        };
+        let preview = format_apply_diff_preview(&current, &prof_static);
+        assert!(preview.contains("DHCP 192.168.1.20/24"));
+        assert!(preview.contains("固定 10.0.0.50/24 (GW: 10.0.0.1)"));
+        assert!(preview.contains("手動 (1.1.1.1, 8.8.8.8)"));
+        assert!(preview.contains("ルーター探索 (RA) を無効化します"));
+
+        let mut offline_cur = current.clone();
+        offline_cur.oper_up = false;
+        let prof_auto = NetworkProfile {
+            id: "auto".into(),
+            name: "自動".into(),
+            ipv4: Ipv4Profile {
+                ip_mode: Ipv4Mode::Dhcp,
+                dns_mode: DnsMode::Auto,
+                ..Default::default()
+            },
+            ipv6: Ipv6Profile {
+                ip_mode: Ipv6Mode::Auto,
+                dns_mode: DnsMode::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let preview_auto = format_apply_diff_preview(&offline_cur, &prof_auto);
+        assert!(preview_auto.contains("DHCP (自動取得)"));
+        assert!(preview_auto.contains("ルーター探索 (RA) を有効化します"));
+        assert!(preview_auto.contains("オフライン反映します"));
+
+        let preview_unchanged = format_apply_diff_preview(&current, &NetworkProfile::default());
+        assert!(preview_unchanged.contains("ネットワーク設定は変更されません"));
     }
 }

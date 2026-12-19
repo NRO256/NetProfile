@@ -12,7 +12,7 @@ pub mod state;
 pub mod theme;
 pub mod wndproc;
 
-use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotStore, resolve_data_dir};
+use netprofile_lib::config::{AppConfig, ProfileStore, SnapshotHistory, resolve_data_dir};
 
 use controls::{
     IDC_BTN_APPLY, IDC_BTN_DELETE, IDC_BTN_DUPLICATE, IDC_BTN_EDIT, IDC_BTN_FROM_CURRENT,
@@ -141,7 +141,7 @@ pub fn run_app() -> Result<(), String> {
     let (data_dir, is_fallback_dir) = resolve_data_dir();
     let config = AppConfig::load_from_path(&data_dir.join("config.ini"));
     let (store, startup_diag) = ProfileStore::load_from_path(&data_dir.join("profiles.ini"));
-    let last_snapshot = SnapshotStore::load_from_path(&data_dir.join("last_snapshot.ini"));
+    let snapshot_history = SnapshotHistory::load_from_path(&data_dir.join("last_snapshot.ini"));
     set_sound_enabled(config.sound_enabled);
     refresh_theme_snapshot();
 
@@ -250,7 +250,7 @@ pub fn run_app() -> Result<(), String> {
         is_fallback_dir,
         config,
         store,
-        last_snapshot,
+        snapshot_history,
     });
     create_child_controls(&mut state, hinst);
     relayout(&mut state);
