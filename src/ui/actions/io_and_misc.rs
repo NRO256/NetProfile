@@ -1,12 +1,14 @@
 //! INI インポート／エクスポート・クリップボードコピー・設定トグル・ヘルプ表示。
 
+use netprofile_lib::cli::format_cli_apply_command;
 use netprofile_lib::config::has_reparse_point_in_ancestors;
 use netprofile_lib::validation::validate_local_file_path;
 
 use super::super::dialogs::{show_about_dialog, show_readonly_text_dialog};
 use super::super::ffi::{MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING};
 use super::super::helpers::{
-    browse_open_ini_file, browse_save_ini_file, copy_text_to_clipboard, open_with_shell,
+    ask_confirm_default_no, browse_open_ini_file, browse_save_ini_file, copy_text_to_clipboard,
+    create_desktop_apply_shortcut, open_with_shell, resolve_desktop_shortcut_path,
     set_sound_enabled, show_message_box,
 };
 use super::super::state::{PendingModal, show_pending_modal, with_state, with_state_mut};
@@ -159,6 +161,103 @@ pub fn action_export_profiles() {
         }
         Err(e) => {
             show_message_box(hwnd, "保存エラー", &e, MB_ICONERROR);
+        }
+    }
+}
+
+pub fn action_copy_apply_command() {
+    let info = with_state(|s| {
+        if s.is_busy {
+            return None;
+        }
+        let idx = s.selected_profile_index()?;
+        let prof = &s.store.profiles[idx];
+        let exe = std::env::current_exe().ok()?;
+        let cmd = format_cli_apply_command(&exe, prof, s.selected_adapter());
+        Some((s.hwnd_main, prof.name.clone(), cmd))
+    })
+    .flatten();
+
+    let Some((hwnd, name, cmd)) = info else {
+        return;
+    };
+    if copy_text_to_clipboard(hwnd, &cmd) {
+        with_state_mut(|s| {
+            s.set_status(
+                &format!("「{name}」の適用コマンドをクリップボードへコピーしました。"),
+                true,
+            );
+        });
+    } else {
+        let msg =
+            "クリップボードへのコピーに失敗しました。他アプリが占有している可能性があります。";
+        with_state_mut(|s| {
+            s.set_status(msg, true);
+        });
+        show_message_box(hwnd, "コピーエラー", msg, MB_ICONWARNING);
+    }
+}
+
+pub fn action_create_apply_shortcut() {
+    let info = with_state(|s| {
+        if s.is_busy {
+            return None;
+        }
+        let idx = s.selected_profile_index()?;
+        let prof = s.store.profiles[idx].clone();
+        let fallback_adapter = s.selected_adapter().cloned();
+        let exe = std::env::current_exe().ok()?;
+        Some((s.hwnd_main, exe, prof, fallback_adapter))
+    })
+    .flatten();
+
+    let Some((hwnd, exe, prof, fallback_adapter)) = info else {
+        return;
+    };
+
+    let target_lnk = match resolve_desktop_shortcut_path(&prof.name) {
+        Ok(p) => p,
+        Err(e) => {
+            show_message_box(hwnd, "ショートカット作成エラー", &e, MB_ICONERROR);
+            return;
+        }
+    };
+    if target_lnk.exists()
+        && !ask_confirm_default_no(
+            hwnd,
+            "上書きの確認",
+            &format!(
+                "デスクトップに同名のショートカットが既に存在します。\r\n上書きしますか？\r\n\r\n{}",
+                target_lnk.display()
+            ),
+        )
+    {
+        return;
+    }
+
+    match create_desktop_apply_shortcut(&exe, &prof, fallback_adapter.as_ref()) {
+        Ok(path) => {
+            with_state_mut(|s| {
+                s.set_status(
+                    &format!(
+                        "「{}」の適用ショートカットをデスクトップへ作成しました。",
+                        prof.name
+                    ),
+                    true,
+                );
+            });
+            show_message_box(
+                hwnd,
+                "ショートカット作成完了",
+                &format!(
+                    "デスクトップに適用ショートカットを作成しました:\r\n{}\r\n\r\n※ダブルクリックすると確認画面を省略して適用（UAC 確認のみ表示）されます。",
+                    path.display()
+                ),
+                MB_ICONINFORMATION,
+            );
+        }
+        Err(e) => {
+            show_message_box(hwnd, "ショートカット作成エラー", &e, MB_ICONERROR);
         }
     }
 }

@@ -5,8 +5,8 @@
 use std::ffi::c_void;
 
 use super::structs::{
-    INITCOMMONCONTROLSEX, LOGFONTW, MONITORINFO, MSG, OPENFILENAMEW, RECT, SHELLEXECUTEINFOW, SIZE,
-    WINDOWPLACEMENT, WNDCLASSEXW,
+    GUID, INITCOMMONCONTROLSEX, LOGFONTW, MONITORINFO, MSG, OPENFILENAMEW, RECT, SHELLEXECUTEINFOW,
+    SIZE, WINDOWPLACEMENT, WNDCLASSEXW,
 };
 use super::types::{
     ATOM, BOOL, COLORREF, DWORD, HANDLE, HBRUSH, HCURSOR, HDC, HFONT, HGDIOBJ, HGLOBAL, HICON,
@@ -280,12 +280,26 @@ unsafe extern "system" {
     ) -> HINSTANCE;
     pub fn ShellExecuteExW(p_exec_info: *mut SHELLEXECUTEINFOW) -> BOOL;
     pub fn IsUserAnAdmin() -> BOOL;
+    pub fn SHGetKnownFolderPath(
+        rfid: *const GUID,
+        dw_flags: DWORD,
+        h_token: HANDLE,
+        ppsz_path: *mut *mut u16,
+    ) -> i32;
 }
 
 #[link(name = "ole32")]
 unsafe extern "system" {
     pub fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: DWORD) -> i32;
     pub fn CoUninitialize();
+    pub fn CoCreateInstance(
+        rclsid: *const GUID,
+        p_unk_outer: *mut c_void,
+        dw_cls_context: DWORD,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> i32;
+    pub fn CoTaskMemFree(pv: *mut c_void);
 }
 
 #[link(name = "oleaut32")]

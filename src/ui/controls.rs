@@ -31,6 +31,8 @@ pub const IDM_FILE_RESTORE: usize = 2002;
 pub const IDM_FILE_IMPORT: usize = 2003;
 pub const IDM_FILE_EXPORT: usize = 2004;
 pub const IDM_FILE_EXIT: usize = 2005;
+pub const IDM_FILE_COPY_APPLY_CMD: usize = 2006;
+pub const IDM_FILE_CREATE_SHORTCUT: usize = 2007;
 
 pub const IDM_EDIT_NEW: usize = 2101;
 pub const IDM_EDIT_FROM_CURRENT: usize = 2102;
@@ -77,6 +79,17 @@ pub fn build_main_menu(hwnd: HWND) -> HMENU {
         let m_file = CreatePopupMenu();
         append_item(m_file, IDM_FILE_APPLY, "プロファイル適用(&A)...\tEnter");
         append_item(m_file, IDM_FILE_RESTORE, "直前の状態へ戻す(&Z)...\tCtrl+Z");
+        append_sep(m_file);
+        append_item(
+            m_file,
+            IDM_FILE_COPY_APPLY_CMD,
+            "このプロファイルの適用コマンドをコピー(&K)",
+        );
+        append_item(
+            m_file,
+            IDM_FILE_CREATE_SHORTCUT,
+            "デスクトップへ適用ショートカットを作成(&L)...",
+        );
         append_sep(m_file);
         append_item(m_file, IDM_FILE_IMPORT, "プロファイルのインポート(&I)...");
         append_item(m_file, IDM_FILE_EXPORT, "プロファイルのエクスポート(&E)...");
@@ -160,6 +173,12 @@ pub fn build_context_menu(
             if !has_adapter {
                 EnableMenuItem(menu, IDM_FILE_APPLY as u32, MF_BYCOMMAND | MF_GRAYED);
             }
+            append_item(menu, IDM_FILE_COPY_APPLY_CMD, "適用コマンドをコピー(&K)");
+            append_item(
+                menu,
+                IDM_FILE_CREATE_SHORTCUT,
+                "デスクトップへショートカット作成(&L)...",
+            );
             append_sep(menu);
             append_item(menu, IDM_EDIT_EDIT, "編集(&E)...");
             append_item(menu, IDM_EDIT_DUPLICATE, "複製(&D)");
@@ -223,6 +242,8 @@ pub fn sync_menu_states(hmenu: HMENU, state: &MenuSyncState) {
         not_busy && state.has_adapter && state.has_selection,
     );
     set_en(IDM_FILE_RESTORE, not_busy && state.has_snapshot);
+    set_en(IDM_FILE_COPY_APPLY_CMD, not_busy && state.has_selection);
+    set_en(IDM_FILE_CREATE_SHORTCUT, not_busy && state.has_selection);
     set_en(IDM_FILE_IMPORT, not_busy);
     set_en(IDM_FILE_EXPORT, not_busy);
     set_en(IDM_FILE_EXIT, not_busy);
@@ -297,6 +318,8 @@ mod tests {
             &[
                 "プロファイル適用(&A)...",
                 "直前の状態へ戻す(&Z)...",
+                "このプロファイルの適用コマンドをコピー(&K)",
+                "デスクトップへ適用ショートカットを作成(&L)...",
                 "プロファイルのインポート(&I)...",
                 "プロファイルのエクスポート(&E)...",
                 "終了(&Q)",
@@ -343,6 +366,8 @@ mod tests {
         assert_no_conflicts(
             &[
                 "このプロファイルを適用(&A)...",
+                "適用コマンドをコピー(&K)",
+                "デスクトップへショートカット作成(&L)...",
                 "編集(&E)...",
                 "複製(&D)",
                 "上へ移動(&U)",

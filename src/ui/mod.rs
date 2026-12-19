@@ -2,6 +2,7 @@
 
 pub mod a11y;
 pub mod actions;
+pub mod cli_apply;
 pub mod controls;
 pub mod dialogs;
 pub mod ffi;

@@ -18,6 +18,15 @@ pub struct POINT {
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
+pub struct GUID {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
 pub struct SIZE {
     pub cx: i32,
     pub cy: i32,
@@ -408,5 +417,10 @@ mod tests {
         assert_eq!(offset_of!(NMCUSTOMDRAW, hdc), 32);
         assert_eq!(offset_of!(NMCUSTOMDRAW, rc), 40);
         assert_eq!(offset_of!(NMCUSTOMDRAW, dw_item_spec), 56);
+    }
+
+    #[test]
+    fn test_guid_size() {
+        assert_eq!(size_of::<GUID>(), 16);
     }
 }
