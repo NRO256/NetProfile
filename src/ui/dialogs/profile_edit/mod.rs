@@ -260,7 +260,7 @@ impl ProfileEditHandler<'_> {
                     "IPv4 固定設定のため DNS モードを手動指定へ変更しました。",
                 );
             }
-        } else if announce_correction {
+        } else {
             set_window_text(self.h_v4_dns_hint, "※固定IP時はDNS自動不可");
         }
         let v4_dns_manual = index_to_dns_mode(get_combo_sel(self.h_v4_dns_mode)) == DnsMode::Manual;

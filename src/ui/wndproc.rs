@@ -22,14 +22,14 @@ use super::ffi::{
     LVIR_BOUNDS, LVIS_SELECTED, LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVN_GETDISPINFOW,
     LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromWindow, NM_CUSTOMDRAW, NM_DBLCLK, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, POINT,
-    PostQuitMessage, RECT, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SelectObject,
-    SendMessageW, SetBkMode, SetFocus, SetTextColor, SetTimer, SetWindowPos, TIMER_FILTER_DEBOUNCE,
-    TIMER_SAVE_CONFIG_DEBOUNCE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
-    WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED, WM_APP_APPLY_DONE,
-    WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
-    WM_TIMER, WPARAM,
+    PostQuitMessage, RECT, SIZE_MINIMIZED, SW_SHOWMAXIMIZED, SWP_NOACTIVATE, SWP_NOZORDER,
+    SelectObject, SendMessageW, SetBkMode, SetFocus, SetTextColor, SetTimer, SetWindowPos,
+    TIMER_FILTER_DEBOUNCE, TIMER_SAVE_CONFIG_DEBOUNCE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT,
+    TrackPopupMenu, UINT, WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED,
+    WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOLORCHANGE, WM_TIMER, WPARAM, WPF_RESTORETOMAXIMIZED,
 };
 use super::helpers::{scale_dpi, show_message_box, stop_all_sounds, to_wide, unscale_dpi};
 use super::layout::relayout;
@@ -491,20 +491,24 @@ fn on_close(hwnd: HWND) {
         return;
     }
     with_state_mut(|s| {
-        // SAFETY: 最小化時にも通常サイズを失わないよう GetWindowPlacement の rc_normal_position を保存する。
+        // SAFETY: 最小化時にも通常サイズおよび最大化状態を失わないよう GetWindowPlacement を保存する。
         unsafe {
-            s.config.window_maximized = IsZoomed(hwnd) != 0;
+            let is_zoomed = IsZoomed(hwnd) != 0;
             let mut wp = WINDOWPLACEMENT {
                 length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
                 ..Default::default()
             };
             if GetWindowPlacement(hwnd, &raw mut wp) != 0 {
+                s.config.window_maximized =
+                    should_save_as_maximized(is_zoomed, wp.flags, wp.show_cmd);
                 let phys_w = wp.rc_normal_position.right - wp.rc_normal_position.left;
                 let phys_h = wp.rc_normal_position.bottom - wp.rc_normal_position.top;
                 s.config.window_x = Some(wp.rc_normal_position.left);
                 s.config.window_y = Some(wp.rc_normal_position.top);
                 s.config.window_width = unscale_dpi(phys_w, s.dpi).max(780);
                 s.config.window_height = unscale_dpi(phys_h, s.dpi).max(540);
+            } else {
+                s.config.window_maximized = is_zoomed;
             }
         }
         s.save_config_silently();
@@ -565,5 +569,23 @@ fn dispatch_command(hwnd: HWND, id: usize) {
         IDM_HELP_SHORTCUTS => actions::action_show_shortcuts(),
         IDM_HELP_ABOUT => actions::action_show_about(),
         _ => {}
+    }
+}
+
+/// 終了時の最大化保存フラグ判定（最大化状態からの最小化終了でも `WPF_RESTORETOMAXIMIZED` を保持する）。
+fn should_save_as_maximized(is_zoomed: bool, wp_flags: u32, show_cmd: u32) -> bool {
+    is_zoomed || show_cmd == SW_SHOWMAXIMIZED as u32 || (wp_flags & WPF_RESTORETOMAXIMIZED) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_should_save_as_maximized_preserves_minimized_from_maximized() {
+        assert!(!should_save_as_maximized(false, 0, 1));
+        assert!(should_save_as_maximized(true, 0, 3));
+        assert!(should_save_as_maximized(false, 0, SW_SHOWMAXIMIZED as u32));
+        assert!(should_save_as_maximized(false, WPF_RESTORETOMAXIMIZED, 2));
     }
 }

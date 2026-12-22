@@ -250,15 +250,15 @@ pub fn apply_filter_from_edit(announce: bool) {
 /// 絞り込み条件をクリアし、全プロファイルを表示へ戻す。
 pub fn clear_filter(move_focus_to_list: bool) {
     with_state_mut(|s| {
+        let prev_orig = s.selected_profile_index();
+        s.filter_query.clear();
+        set_window_text(s.hwnd_edit_filter, "");
         if s.hwnd_main != 0 {
-            // SAFETY: 予約済みデバウンスタイマーを解除する。
+            // SAFETY: set_window_text による同期 EN_CHANGE で再登録されたデバウンスタイマーを含めて確実に解除する。
             unsafe {
                 KillTimer(s.hwnd_main, TIMER_FILTER_DEBOUNCE);
             }
         }
-        let prev_orig = s.selected_profile_index();
-        s.filter_query.clear();
-        set_window_text(s.hwnd_edit_filter, "");
         rebuild_profile_list(s, prev_orig);
         s.sync_controls_and_menu();
         s.set_status(

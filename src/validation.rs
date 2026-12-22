@@ -324,6 +324,12 @@ pub fn validate_ipv6_profile(v6: &Ipv6Profile) -> Result<(), ValidationError> {
         validate_ipv6_host_and_prefix(ip, prefix)?;
         if let Some(gw) = v6.gateway {
             validate_ipv6_gateway_or_dns(gw, "v6_gw", "IPv6 デフォルトゲートウェイ")?;
+            if gw == ip {
+                return Err(ValidationError::new(
+                    "v6_gw",
+                    "IPv6 デフォルトゲートウェイに自ホストと同じ IPv6 アドレスは指定できません。",
+                ));
+            }
         }
     }
 
@@ -565,6 +571,17 @@ mod tests {
         assert!(validate_ipv6_host_and_prefix(ula, 64).is_ok());
         assert!(validate_ipv6_gateway_or_dns(ll, "v6_gw", "GW").is_ok());
         assert!(validate_ipv6_gateway_or_dns(Ipv6Addr::LOCALHOST, "v6_gw", "GW").is_err());
+
+        // 自ホストと同一の IPv6 ゲートウェイは拒否されること
+        let same_gw = Ipv6Profile {
+            ip_mode: Ipv6Mode::Static,
+            address: Some(ula),
+            prefix_length: Some(64),
+            gateway: Some(ula),
+            dns_mode: DnsMode::Unchanged,
+            ..Default::default()
+        };
+        assert_eq!(validate_ipv6_profile(&same_gw).unwrap_err().field, "v6_gw");
     }
 
     #[test]

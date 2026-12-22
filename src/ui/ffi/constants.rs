@@ -201,6 +201,7 @@ pub const SW_SHOWNORMAL: i32 = 1;
 pub const SW_SHOWMAXIMIZED: i32 = 3;
 pub const SW_SHOW: i32 = 5;
 pub const SW_RESTORE: i32 = 9;
+pub const WPF_RESTORETOMAXIMIZED: DWORD = 0x0002;
 pub const SWP_NOZORDER: UINT = 0x0004;
 pub const SWP_NOACTIVATE: UINT = 0x0010;
 

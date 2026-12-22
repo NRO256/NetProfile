@@ -14,18 +14,16 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
         return false;
     }
 
-    let (is_busy, list_hwnd, edit_hwnd, filter_hwnd, filter_active, has_filtered_rows) =
-        with_state(|s| {
-            (
-                s.is_busy,
-                s.hwnd_list_profiles,
-                s.hwnd_edit_current,
-                s.hwnd_edit_filter,
-                s.is_filter_active(),
-                !s.filtered_indices.is_empty(),
-            )
-        })
-        .unwrap_or((true, 0, 0, 0, false, false));
+    let (is_busy, list_hwnd, edit_hwnd, filter_hwnd, filter_active) = with_state(|s| {
+        (
+            s.is_busy,
+            s.hwnd_list_profiles,
+            s.hwnd_edit_current,
+            s.hwnd_edit_filter,
+            s.is_filter_active(),
+        )
+    })
+    .unwrap_or((true, 0, 0, 0, false));
     if is_busy {
         return false;
     }
@@ -83,7 +81,8 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
         }
         VK_RETURN | VK_DOWN if on_filter && !ctrl && !alt && !shift => {
             actions::apply_filter_from_edit(false);
-            if has_filtered_rows && list_hwnd != 0 {
+            let has_rows = with_state(|s| !s.filtered_indices.is_empty()).unwrap_or(false);
+            if has_rows && list_hwnd != 0 {
                 // SAFETY: 一致結果がある場合は一覧へフォーカスを移す。
                 unsafe {
                     SetFocus(list_hwnd);

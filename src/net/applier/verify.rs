@@ -58,12 +58,27 @@ pub fn verify_applied_profile(after: &NetworkAdapterInfo, profile: &NetworkProfi
         }
     }
 
-    if profile.ipv6.ip_mode == Ipv6Mode::Static
-        && after.oper_up
-        && let Some(ip) = profile.ipv6.address
-        && !after.ipv6_addresses.iter().any(|(a, _)| *a == ip)
-    {
-        warnings.push(format!("IPv6 アドレス ({ip}) が反映されていません。"));
+    if profile.ipv6.ip_mode == Ipv6Mode::Static && after.oper_up {
+        if let Some(ip) = profile.ipv6.address {
+            if let Some((_, actual_prefix)) = after.ipv6_addresses.iter().find(|(a, _)| *a == ip) {
+                if let Some(expected_prefix) = profile.ipv6.prefix_length
+                    && *actual_prefix != expected_prefix
+                {
+                    warnings.push(format!(
+                        "IPv6 プレフィックス長 (/{expected_prefix}) が反映されていません (現在: /{actual_prefix})。"
+                    ));
+                }
+            } else {
+                warnings.push(format!("IPv6 アドレス ({ip}) が反映されていません。"));
+            }
+        }
+        if let Some(gw) = profile.ipv6.gateway
+            && !after.ipv6_gateways.contains(&gw)
+        {
+            warnings.push(format!(
+                "IPv6 デフォルトゲートウェイ ({gw}) が反映されていません。"
+            ));
+        }
     }
     if profile.ipv6.dns_mode == DnsMode::Manual {
         if let Some(d1) = profile.ipv6.primary_dns
@@ -170,6 +185,42 @@ mod tests {
         adapter
             .ipv6_dns_servers
             .push("2606:4700:4700::1111".parse().unwrap());
+        assert!(verify_applied_profile(&adapter, &profile).is_empty());
+    }
+
+    #[test]
+    fn test_verify_applied_profile_detects_ipv6_prefix_and_gateway_mismatch() {
+        let mut adapter = mock_adapter();
+        adapter.ipv6_addresses = vec![("fd00::50".parse().unwrap(), 128)];
+        adapter.ipv6_gateways = vec!["fe80::2".parse().unwrap()];
+
+        let profile = NetworkProfile {
+            id: "v6_static".into(),
+            name: "IPv6固定".into(),
+            preferred_adapter_guid: None,
+            memo: String::new(),
+            ipv4: Ipv4Profile::default(),
+            ipv6: Ipv6Profile {
+                ip_mode: Ipv6Mode::Static,
+                address: Some("fd00::50".parse().unwrap()),
+                prefix_length: Some(64),
+                gateway: Some("fe80::1".parse().unwrap()),
+                dns_mode: DnsMode::Unchanged,
+                ..Default::default()
+            },
+        };
+
+        let warnings = verify_applied_profile(&adapter, &profile);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|w| w.contains("IPv6 プレフィックス長")));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("IPv6 デフォルトゲートウェイ (fe80::1)"))
+        );
+
+        adapter.ipv6_addresses = vec![("fd00::50".parse().unwrap(), 64)];
+        adapter.ipv6_gateways = vec!["fe80::1".parse().unwrap()];
         assert!(verify_applied_profile(&adapter, &profile).is_empty());
     }
 }

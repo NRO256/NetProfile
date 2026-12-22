@@ -6,7 +6,9 @@ use super::super::ffi::{
     BS_DEFPUSHBUTTON, EM_SETLIMITTEXT, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_READONLY, HFONT,
     HWND, IDOK, SS_LEFT, SS_NOPREFIX, SendMessageW, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
 };
-use super::super::helpers::{get_window_dpi, install_readonly_multiline_tab_subclass, scale_dpi};
+use super::super::helpers::{
+    get_window_dpi, install_readonly_multiline_tab_subclass, scale_dpi, set_window_text,
+};
 use super::modal::{
     ControlSpec, ModalCommandResult, ModalHandler, create_modal_window, make_control,
     run_modal_loop,
@@ -60,7 +62,7 @@ pub fn show_readonly_text_dialog(parent: HWND, font: HFONT, title: &str, body: &
         parent: dlg,
         font,
         class: "EDIT",
-        text: body,
+        text: "",
         style: ES_LEFT | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
         ex_style: WS_EX_CLIENTEDGE,
         id: 3100,
@@ -69,10 +71,11 @@ pub fn show_readonly_text_dialog(parent: HWND, font: HFONT, title: &str, body: &
         w: s(516),
         h: s(278),
     });
-    // SAFETY: 32KB 制限を解除。
+    // SAFETY: 32KB 制限を先に解除してから本文を設定する。
     unsafe {
         SendMessageW(edit, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0);
     }
+    set_window_text(edit, body);
     install_readonly_multiline_tab_subclass(edit);
     make_control(&ControlSpec {
         parent: dlg,
