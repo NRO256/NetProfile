@@ -48,7 +48,8 @@ use shortcuts::handle_pre_translate_key;
 use state::{AppInitParams, AppState, format_window_title, set_app_state, with_state_mut};
 use theme::{
     apply_control_theme, apply_explorer_theme, apply_window_dark_titlebar, create_ui_font,
-    install_listview_header_dark_subclass, load_app_icons, refresh_theme_snapshot,
+    install_listview_header_dark_subclass, install_statusbar_dark_subclass, load_app_icons,
+    refresh_theme_snapshot,
 };
 use wndproc::main_wnd_proc;
 
@@ -423,7 +424,6 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         WS_EX_CLIENTEDGE,
         IDC_LIST_PROFILES,
     );
-    apply_explorer_theme(state.hwnd_list_profiles);
     install_listview_header_dark_subclass(state.hwnd_list_profiles);
     // SAFETY: ListView 拡張スタイルおよび 5 列ヘッダー追加。
     unsafe {
@@ -459,6 +459,7 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
             );
         }
     }
+    apply_explorer_theme(state.hwnd_list_profiles);
 
     state.hwnd_btn_apply = make(
         "BUTTON",
@@ -515,6 +516,7 @@ fn create_child_controls(state: &mut AppState, hinst: isize) {
         ShowWindow(state.hwnd_progress, SW_HIDE);
     }
     state.hwnd_status = make("msctls_statusbar32", "", SBARS_SIZEGRIP, 0, IDC_STATUSBAR);
+    install_statusbar_dark_subclass(state.hwnd_status);
 
     for hwnd in [
         state.hwnd_combo_adapter,

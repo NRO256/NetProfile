@@ -17,8 +17,9 @@ use super::ffi::{
     MB_ICONWARNING,
 };
 use super::helpers::{
-    WorkerLaunchOutcome, ask_confirm_default_no, play_sound_error, play_sound_success,
-    run_privileged_worker, set_sound_enabled, show_message_box,
+    WorkerLaunchOutcome, ask_confirm_default_no, play_sound_error, play_sound_error_sync,
+    play_sound_success, play_sound_success_sync, run_privileged_worker, set_sound_enabled,
+    show_message_box,
 };
 use super::state::AppState;
 
@@ -146,10 +147,18 @@ pub fn run_cli_apply(args: CliApplyArgs) -> i32 {
             }
             let has_warning = snapshot_save_err.is_some();
             if report.success && !has_warning {
-                play_sound_success();
+                if show_popup {
+                    play_sound_success();
+                } else {
+                    play_sound_success_sync();
+                }
                 println!("{}", report.summary);
             } else {
-                play_sound_error();
+                if show_popup {
+                    play_sound_error();
+                } else {
+                    play_sound_error_sync();
+                }
                 eprintln!("{}", report.summary);
             }
             if show_popup {
@@ -176,7 +185,11 @@ pub fn run_cli_apply(args: CliApplyArgs) -> i32 {
         }
         WorkerLaunchOutcome::Failed(err_msg) => {
             write_error_log(&format!("CLI 適用失敗: {err_msg}"));
-            play_sound_error();
+            if show_popup {
+                play_sound_error();
+            } else {
+                play_sound_error_sync();
+            }
             eprintln!("{err_msg}");
             if show_popup {
                 show_message_box(0, "NetProfile 適用エラー", &err_msg, MB_ICONERROR);

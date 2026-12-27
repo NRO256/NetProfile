@@ -17,6 +17,29 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Check rustdoc
+        shell: pwsh
+        run: |
+          $env:RUSTDOCFLAGS = "-D warnings"
+          cargo doc --no-deps
+
+      - name: Run tests (UAC-separated)
+        shell: pwsh
+        run: |
+          cargo test --lib
+          cargo test --bin netprofile
+          cargo test --test v020_brushup
+          cargo test --test v050_brushup
+          cargo test --bin netprofile-apply --no-run
 
       - name: Build release binaries
         run: cargo build --release

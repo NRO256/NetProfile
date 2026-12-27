@@ -9,6 +9,33 @@ use netprofile_lib::cli::{
 };
 use netprofile_lib::config::write_error_log;
 
+fn is_handle_redirected(std_handle_id: u32) -> bool {
+    // SAFETY: 標準出力・標準エラーハンドルの種別を参照するのみ。
+    unsafe {
+        let h = ui::ffi::GetStdHandle(std_handle_id);
+        if h == 0 || h == -1 {
+            return false;
+        }
+        matches!(
+            ui::ffi::GetFileType(h),
+            ui::ffi::FILE_TYPE_DISK | ui::ffi::FILE_TYPE_PIPE
+        )
+    }
+}
+
+/// CLI 実行時かつパイプ・ファイルへリダイレクト済みでない場合のみ親コンソールへ接続する。
+fn attach_parent_console_if_needed() {
+    if is_handle_redirected(ui::ffi::STD_OUTPUT_HANDLE)
+        || is_handle_redirected(ui::ffi::STD_ERROR_HANDLE)
+    {
+        return;
+    }
+    // SAFETY: GUI サブシステムバイナリの対話コンソール実行時のみ親コンソールへ接続する。
+    unsafe {
+        let _ = ui::ffi::AttachConsole(ui::ffi::ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
     ui::init_process_security_and_dpi();
 
@@ -16,6 +43,7 @@ fn main() {
     let launch_mode = match parse_cli_args(&raw_args) {
         Ok(mode) => mode,
         Err(msg) => {
+            attach_parent_console_if_needed();
             write_error_log(&format!("CLI 引数エラー: {msg}"));
             eprintln!("{msg}");
             eprintln!("\n{}", cli_usage_text());
@@ -25,10 +53,12 @@ fn main() {
 
     match launch_mode {
         CliLaunchMode::Help => {
+            attach_parent_console_if_needed();
             println!("{}", cli_usage_text());
             std::process::exit(EXIT_OK);
         }
         CliLaunchMode::Apply(cli_args) => {
+            attach_parent_console_if_needed();
             let code = ui::cli_apply::run_cli_apply(cli_args);
             std::process::exit(code);
         }

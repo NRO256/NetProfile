@@ -7,20 +7,21 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::ffi::{
     BeginPaint, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW,
     COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, COLORREF, CreateFontIndirectW,
-    CreatePen, CreateSolidBrush, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DefSubclassProc, DeleteObject, DrawFocusRect, DrawTextW,
-    DwmSetWindowAttribute, EndPaint, FillRect, GetClientRect, GetFocus, GetModuleHandleW,
-    GetSysColor, GetSysColorBrush, GetSystemMetrics, HBRUSH, HCF_HIGHCONTRASTON, HFONT, HICON,
-    HIGHCONTRASTW, HKEY_CURRENT_USER, HWND, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON,
-    LOGFONTW, LPARAM, LR_DEFAULTCOLOR, LRESULT, LVM_GETHEADER, LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR,
-    LVM_SETTEXTCOLOR, LineTo, LoadIconW, LoadImageW, MoveToEx, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
-    NONCLIENTMETRICSW, PAINTSTRUCT, PS_SOLID, RECT, RRF_RT_REG_DWORD, RegGetValueW,
-    RemoveWindowSubclass, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SPI_GETHIGHCONTRAST,
-    SPI_GETNONCLIENTMETRICS, SelectObject, SendMessageW, SetBkColor, SetBkMode, SetTextColor,
-    SetWindowSubclass, SetWindowTheme, SystemParametersInfoW, TCIF_TEXT, TCITEMW, TCM_GETCURSEL,
-    TCM_GETITEMCOUNT, TCM_GETITEMRECT, TCM_GETITEMW, TRANSPARENT, UINT, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETFONT,
-    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETICON, WPARAM,
+    CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DWMWA_USE_IMMERSIVE_DARK_MODE, DefSubclassProc, DeleteObject, DrawFocusRect,
+    DrawTextW, DwmSetWindowAttribute, EndPaint, FillRect, GetClientRect, GetFocus,
+    GetModuleHandleW, GetSysColor, GetSysColorBrush, GetSystemMetrics, HBRUSH, HCF_HIGHCONTRASTON,
+    HFONT, HICON, HIGHCONTRASTW, HKEY_CURRENT_USER, HWND, IDI_APPLICATION, IMAGE_ICON, LOGFONTW,
+    LPARAM, LR_DEFAULTCOLOR, LR_SHARED, LRESULT, LVM_GETHEADER, LVM_SETBKCOLOR,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVS_EX_GRIDLINES, LineTo,
+    LoadIconW, LoadImageW, MoveToEx, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NONCLIENTMETRICSW,
+    PAINTSTRUCT, PS_SOLID, RECT, RRF_RT_REG_DWORD, RegGetValueW, RemoveWindowSubclass, SB_GETPARTS,
+    SB_GETTEXTLENGTHW, SB_GETTEXTW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS, SelectObject, SendMessageW, SetBkColor,
+    SetBkMode, SetTextColor, SetWindowSubclass, SetWindowTheme, SystemParametersInfoW, TCIF_TEXT,
+    TCITEMW, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_GETITEMRECT, TCM_GETITEMW, TRANSPARENT, UINT,
+    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND,
+    WM_GETFONT, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WPARAM,
 };
 use super::helpers::{scale_dpi, to_wide};
 
@@ -267,6 +268,12 @@ pub fn apply_explorer_theme(hwnd: HWND) {
             SendMessageW(hwnd, LVM_SETBKCOLOR, 0, bg);
             SendMessageW(hwnd, LVM_SETTEXTBKCOLOR, 0, bg);
             SendMessageW(hwnd, LVM_SETTEXTCOLOR, 0, fg);
+            SendMessageW(
+                hwnd,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                LVS_EX_GRIDLINES,
+                LVS_EX_GRIDLINES as isize,
+            );
             return;
         }
         if snap.dark {
@@ -279,6 +286,7 @@ pub fn apply_explorer_theme(hwnd: HWND) {
             SendMessageW(hwnd, LVM_SETBKCOLOR, 0, snap.input_bg_color as isize);
             SendMessageW(hwnd, LVM_SETTEXTBKCOLOR, 0, snap.input_bg_color as isize);
             SendMessageW(hwnd, LVM_SETTEXTCOLOR, 0, snap.text_color as isize);
+            SendMessageW(hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_GRIDLINES, 0);
         } else {
             let lv_theme = to_wide("Explorer");
             let _ = SetWindowTheme(hwnd, lv_theme.as_ptr(), std::ptr::null());
@@ -291,6 +299,12 @@ pub fn apply_explorer_theme(hwnd: HWND) {
             SendMessageW(hwnd, LVM_SETBKCOLOR, 0, bg);
             SendMessageW(hwnd, LVM_SETTEXTBKCOLOR, 0, bg);
             SendMessageW(hwnd, LVM_SETTEXTCOLOR, 0, fg);
+            SendMessageW(
+                hwnd,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                LVS_EX_GRIDLINES,
+                LVS_EX_GRIDLINES as isize,
+            );
         }
     }
 }
@@ -538,6 +552,184 @@ pub fn install_tab_dark_subclass(hwnd_tab: HWND) {
     }
 }
 
+const STATUSBAR_DARK_SUBCLASS_ID: usize = 0x4E50_0004;
+
+unsafe extern "system" fn status_dark_subclass_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    u_id_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    let res = catch_unwind(AssertUnwindSafe(|| unsafe {
+        match msg {
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(status_dark_subclass_proc), u_id_subclass);
+            }
+            WM_ERASEBKGND => {
+                let snap = current_theme_snapshot();
+                if snap.dark && !snap.high_contrast && snap.bg_brush != 0 {
+                    let mut rc = RECT::default();
+                    if GetClientRect(hwnd, &raw mut rc) != 0 {
+                        FillRect(wparam as isize, &raw const rc, snap.bg_brush);
+                        return 1;
+                    }
+                }
+            }
+            WM_PAINT => {
+                let snap = current_theme_snapshot();
+                if snap.dark && !snap.high_contrast && snap.bg_brush != 0 {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &raw mut ps);
+                    if hdc != 0 {
+                        let mut client = RECT::default();
+                        GetClientRect(hwnd, &raw mut client);
+                        FillRect(hdc, &raw const client, snap.bg_brush);
+
+                        let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
+                        let old_font = if font != 0 {
+                            SelectObject(hdc, font)
+                        } else {
+                            0
+                        };
+                        let border_pen = CreatePen(PS_SOLID, 1, CLR_DARK_BORDER);
+                        let old_pen = if border_pen != 0 {
+                            SelectObject(hdc, border_pen)
+                        } else {
+                            0
+                        };
+
+                        // 上端境界線
+                        MoveToEx(hdc, client.left, client.top, std::ptr::null_mut());
+                        LineTo(hdc, client.right, client.top);
+
+                        let mut parts = [-1i32; 4];
+                        let part_count = (SendMessageW(
+                            hwnd,
+                            SB_GETPARTS,
+                            parts.len(),
+                            parts.as_mut_ptr() as isize,
+                        ) as usize)
+                            .clamp(1, parts.len());
+
+                        SetBkMode(hdc, TRANSPARENT);
+                        SetTextColor(hdc, snap.text_color);
+
+                        let mut left = client.left;
+                        for (idx, &raw_right) in parts.iter().take(part_count).enumerate() {
+                            let right = if raw_right < 0 || raw_right > client.right {
+                                client.right
+                            } else {
+                                raw_right
+                            };
+                            if idx > 0 {
+                                MoveToEx(hdc, left, client.top + 3, std::ptr::null_mut());
+                                LineTo(hdc, left, (client.bottom - 3).max(client.top + 3));
+                            }
+                            let raw_len =
+                                SendMessageW(hwnd, SB_GETTEXTLENGTHW, idx, 0) as usize & 0xFFFF;
+                            if raw_len > 0 {
+                                let mut buf = vec![0u16; raw_len + 1];
+                                let written =
+                                    SendMessageW(hwnd, SB_GETTEXTW, idx, buf.as_mut_ptr() as isize)
+                                        as usize
+                                        & 0xFFFF;
+                                let len = written.min(raw_len);
+                                if len > 0 {
+                                    let mut text_rc = RECT {
+                                        left: left + 6,
+                                        top: client.top + 1,
+                                        right: (right - 6).max(left + 6),
+                                        bottom: client.bottom,
+                                    };
+                                    DrawTextW(
+                                        hdc,
+                                        buf.as_ptr(),
+                                        len as i32,
+                                        &raw mut text_rc,
+                                        DT_LEFT
+                                            | DT_VCENTER
+                                            | DT_SINGLELINE
+                                            | DT_NOPREFIX
+                                            | DT_END_ELLIPSIS,
+                                    );
+                                }
+                            }
+                            left = right;
+                        }
+
+                        if old_pen != 0 {
+                            SelectObject(hdc, old_pen);
+                        }
+                        if border_pen != 0 {
+                            DeleteObject(border_pen);
+                        }
+                        if old_font != 0 {
+                            SelectObject(hdc, old_font);
+                        }
+                        EndPaint(hwnd, &raw const ps);
+                    }
+                    return 0;
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }));
+    match res {
+        Ok(r) => r,
+        Err(_) => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// ダークモード時の `msctls_statusbar32` 配色を補正するサブクラスを登録する（ライト・ハイコントラスト時は OS 既定委譲）。
+pub fn install_statusbar_dark_subclass(hwnd_status: HWND) {
+    if hwnd_status == 0 {
+        return;
+    }
+    // SAFETY: WM_NCDESTROY で自動解除される。
+    unsafe {
+        SetWindowSubclass(
+            hwnd_status,
+            Some(status_dark_subclass_proc),
+            STATUSBAR_DARK_SUBCLASS_ID,
+            0,
+        );
+    }
+}
+
+/// `WM_SETTINGCHANGE` の通知対象がテーマ・フォント・ハイコントラストに関連するか判定する。
+fn is_relevant_setting_change_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ImmersiveColorSet")
+        || name.eq_ignore_ascii_case("WindowsThemeElement")
+        || name.eq_ignore_ascii_case("HighContrast")
+        || name.eq_ignore_ascii_case("WindowMetrics")
+        || name.eq_ignore_ascii_case("Policy")
+}
+
+/// `WM_SETTINGCHANGE` の `lparam` がテーマ・表示設定変更に該当するか判定する。
+pub fn is_relevant_setting_change(lparam: LPARAM) -> bool {
+    if lparam == 0 {
+        return true;
+    }
+    // SAFETY: WM_SETTINGCHANGE の非 NULL lparam は NUL 終端 UTF-16 設定名ポインタ。
+    let ptr = lparam as *const u16;
+    let mut len = 0usize;
+    while len < 128 {
+        // SAFETY: 上限 128 文字以内で NUL 終端を探索する。
+        let ch = unsafe { *ptr.add(len) };
+        if ch == 0 {
+            break;
+        }
+        len += 1;
+    }
+    // SAFETY: NUL 終端直前までの有効スライス。
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let name = String::from_utf16_lossy(slice);
+    is_relevant_setting_change_name(&name)
+}
+
 /// ダークモード時の `WM_ERASEBKGND` を処理する（ライト・ハイコントラスト時は `None`）。
 pub fn handle_theme_erase_bkgnd(hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
     let snap = current_theme_snapshot();
@@ -558,6 +750,16 @@ pub fn handle_theme_erase_bkgnd(hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
 
 /// `WM_CTLCOLOR*` の配色を現在テーマに合わせて返す。
 pub fn handle_theme_ctlcolor(msg: UINT, wparam: WPARAM, is_readonly_edit: bool) -> Option<LRESULT> {
+    handle_theme_ctlcolor_ex(msg, wparam, is_readonly_edit, false)
+}
+
+/// `WM_CTLCOLOR*` の配色を現在テーマに合わせて返す（読み取り専用 EDIT と無効化 EDIT を分離）。
+pub fn handle_theme_ctlcolor_ex(
+    msg: UINT,
+    wparam: WPARAM,
+    is_readonly_edit: bool,
+    is_disabled_edit: bool,
+) -> Option<LRESULT> {
     let snap = current_theme_snapshot();
     let hdc = wparam as isize;
     // SAFETY: 有効な HDC へテキスト色・背景色を設定しブラシを返す。
@@ -568,6 +770,11 @@ pub fn handle_theme_ctlcolor(msg: UINT, wparam: WPARAM, is_readonly_edit: bool) 
                     SetTextColor(hdc, snap.text_color);
                     SetBkColor(hdc, snap.input_bg_color);
                     return Some(snap.input_bg_brush);
+                }
+                WM_CTLCOLORSTATIC if is_disabled_edit => {
+                    SetTextColor(hdc, snap.muted_text_color);
+                    SetBkColor(hdc, snap.bg_color);
+                    return Some(snap.bg_brush);
                 }
                 WM_CTLCOLORSTATIC if is_readonly_edit => {
                     SetTextColor(hdc, snap.text_color);
@@ -583,7 +790,7 @@ pub fn handle_theme_ctlcolor(msg: UINT, wparam: WPARAM, is_readonly_edit: bool) 
                 _ => return None,
             }
         }
-        if msg == WM_CTLCOLORSTATIC && !is_readonly_edit {
+        if msg == WM_CTLCOLORSTATIC && !is_readonly_edit && !is_disabled_edit {
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
             return Some(GetSysColorBrush(COLOR_BTNFACE));
@@ -592,9 +799,9 @@ pub fn handle_theme_ctlcolor(msg: UINT, wparam: WPARAM, is_readonly_edit: bool) 
     None
 }
 
-/// 埋め込みリソース（ID=1）から大小アプリアイコンを読み込む。
+/// 埋め込みリソース（ID=1）から大小アプリアイコンを共有ハンドル（`LR_SHARED`）で読み込む。
 pub fn load_app_icons() -> (HICON, HICON) {
-    // SAFETY: build.rs が netprofile.exe へ埋め込んだ RT_GROUP_ICON ID=1 を読み込む。
+    // SAFETY: build.rs が netprofile.exe へ埋め込んだ RT_GROUP_ICON ID=1 を LR_SHARED で読み込む。
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let id = std::ptr::without_provenance::<u16>(1);
@@ -604,7 +811,7 @@ pub fn load_app_icons() -> (HICON, HICON) {
             IMAGE_ICON,
             GetSystemMetrics(SM_CXICON),
             GetSystemMetrics(SM_CYICON),
-            LR_DEFAULTCOLOR,
+            LR_DEFAULTCOLOR | LR_SHARED,
         );
         let small = LoadImageW(
             hinst,
@@ -612,7 +819,7 @@ pub fn load_app_icons() -> (HICON, HICON) {
             IMAGE_ICON,
             GetSystemMetrics(SM_CXSMICON),
             GetSystemMetrics(SM_CYSMICON),
-            LR_DEFAULTCOLOR,
+            LR_DEFAULTCOLOR | LR_SHARED,
         );
         let fallback = LoadIconW(0, IDI_APPLICATION as *const u16);
         (
@@ -622,19 +829,20 @@ pub fn load_app_icons() -> (HICON, HICON) {
     }
 }
 
-/// ウィンドウへ大小アプリアイコンを設定する。
-pub fn apply_window_icons(hwnd: HWND) {
-    if hwnd == 0 {
-        return;
-    }
-    let (big, small) = load_app_icons();
-    // SAFETY: ウィンドウの大小アイコンを設定する。
-    unsafe {
-        if big != 0 {
-            SendMessageW(hwnd, WM_SETICON, ICON_BIG, big);
-        }
-        if small != 0 {
-            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_relevant_setting_change_name_filters_unrelated_broadcasts() {
+        assert!(is_relevant_setting_change_name("ImmersiveColorSet"));
+        assert!(is_relevant_setting_change_name("immersivecolorset"));
+        assert!(is_relevant_setting_change_name("WindowsThemeElement"));
+        assert!(is_relevant_setting_change_name("HighContrast"));
+        assert!(is_relevant_setting_change_name("WindowMetrics"));
+        assert!(is_relevant_setting_change_name("Policy"));
+        assert!(!is_relevant_setting_change_name("Environment"));
+        assert!(!is_relevant_setting_change_name("intl"));
+        assert!(!is_relevant_setting_change_name(""));
     }
 }

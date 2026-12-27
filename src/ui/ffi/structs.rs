@@ -127,6 +127,20 @@ pub struct NMLISTVIEW {
 
 #[repr(C)]
 #[derive(Default)]
+pub struct NMITEMACTIVATE {
+    pub hdr: NMHDR,
+    pub i_item: i32,
+    pub i_sub_item: i32,
+    pub u_new_state: UINT,
+    pub u_old_state: UINT,
+    pub u_changed: UINT,
+    pub pt_action: POINT,
+    pub l_param: LPARAM,
+    pub u_key_flags: UINT,
+}
+
+#[repr(C)]
+#[derive(Default)]
 pub struct NMCUSTOMDRAW {
     pub hdr: NMHDR,
     pub dw_draw_stage: DWORD,
@@ -437,6 +451,19 @@ mod tests {
         assert_eq!(offset_of!(NMLISTVIEW, u_changed), 40);
         assert_eq!(offset_of!(NMLISTVIEW, pt_action), 44);
         assert_eq!(offset_of!(NMLISTVIEW, l_param), 56);
+    }
+
+    #[test]
+    fn test_nmitemactivate_x64_layout() {
+        assert_eq!(size_of::<NMITEMACTIVATE>(), 72);
+        assert_eq!(offset_of!(NMITEMACTIVATE, i_item), 24);
+        assert_eq!(offset_of!(NMITEMACTIVATE, i_sub_item), 28);
+        assert_eq!(offset_of!(NMITEMACTIVATE, u_new_state), 32);
+        assert_eq!(offset_of!(NMITEMACTIVATE, u_old_state), 36);
+        assert_eq!(offset_of!(NMITEMACTIVATE, u_changed), 40);
+        assert_eq!(offset_of!(NMITEMACTIVATE, pt_action), 44);
+        assert_eq!(offset_of!(NMITEMACTIVATE, l_param), 56);
+        assert_eq!(offset_of!(NMITEMACTIVATE, u_key_flags), 64);
     }
 
     #[test]

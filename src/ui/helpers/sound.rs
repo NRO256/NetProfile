@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::super::ffi::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use super::super::ffi::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
 
 const SAMPLE_RATE: u32 = 22_050;
 const NOTE_GAP_MS: u32 = 15;
@@ -86,13 +86,14 @@ fn build_pcm_wav(notes: &[(f64, u32)], amplitude: f64) -> Vec<u8> {
     wav
 }
 
-fn play_static_wav(wav: &'static [u8]) {
+fn play_static_wav(wav: &'static [u8], sync: bool) {
+    let mode = if sync { SND_SYNC } else { SND_ASYNC };
     // SAFETY: wav は OnceLock によりプロセス終了まで生存する有効なインメモリ WAV バッファ。
     unsafe {
         PlaySoundW(
             wav.as_ptr().cast::<u16>(),
             0,
-            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+            SND_MEMORY | mode | SND_NODEFAULT,
         );
     }
 }
@@ -102,7 +103,7 @@ pub fn play_sound_success() {
         return;
     }
     let wav = SUCCESS_WAV.get_or_init(|| build_pcm_wav(&[(660.0, 50), (880.0, 70)], AMPLITUDE));
-    play_static_wav(wav);
+    play_static_wav(wav, false);
 }
 
 pub fn play_sound_error() {
@@ -110,7 +111,25 @@ pub fn play_sound_error() {
         return;
     }
     let wav = ERROR_WAV.get_or_init(|| build_pcm_wav(&[(440.0, 80), (330.0, 110)], AMPLITUDE));
-    play_static_wav(wav);
+    play_static_wav(wav, false);
+}
+
+/// CLI 非ポップアップ終了時にプロセス終了で音が途切れないよう同期再生する。
+pub fn play_sound_success_sync() {
+    if !is_sound_enabled() {
+        return;
+    }
+    let wav = SUCCESS_WAV.get_or_init(|| build_pcm_wav(&[(660.0, 50), (880.0, 70)], AMPLITUDE));
+    play_static_wav(wav, true);
+}
+
+/// CLI 非ポップアップ終了時にプロセス終了で音が途切れないよう同期再生する。
+pub fn play_sound_error_sync() {
+    if !is_sound_enabled() {
+        return;
+    }
+    let wav = ERROR_WAV.get_or_init(|| build_pcm_wav(&[(440.0, 80), (330.0, 110)], AMPLITUDE));
+    play_static_wav(wav, true);
 }
 
 #[cfg(test)]

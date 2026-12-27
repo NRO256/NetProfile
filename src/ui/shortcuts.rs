@@ -4,18 +4,20 @@
 
 use super::actions;
 use super::ffi::{
-    EM_SETSEL, GetFocus, GetKeyState, MSG, SendMessageW, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_ESCAPE, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN, WM_SYSKEYDOWN,
+    EM_SETSEL, GetFocus, GetKeyState, IsWindowEnabled, MSG, SendMessageW, SetFocus, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP, WM_KEYDOWN,
+    WM_SYSKEYDOWN,
 };
-use super::state::with_state;
+use super::state::{with_state, with_state_mut};
 
 pub fn handle_pre_translate_key(msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return false;
     }
 
-    let (is_busy, list_hwnd, edit_hwnd, filter_hwnd, filter_active) = with_state(|s| {
+    let (main_hwnd, is_busy, list_hwnd, edit_hwnd, filter_hwnd, filter_active) = with_state(|s| {
         (
+            s.hwnd_main,
             s.is_busy,
             s.hwnd_list_profiles,
             s.hwnd_edit_current,
@@ -23,8 +25,8 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
             s.is_filter_active(),
         )
     })
-    .unwrap_or((true, 0, 0, 0, false));
-    if is_busy {
+    .unwrap_or((0, true, 0, 0, 0, false));
+    if is_busy || main_hwnd == 0 || unsafe { IsWindowEnabled(main_hwnd) == 0 } {
         return false;
     }
 
@@ -81,12 +83,25 @@ pub fn handle_pre_translate_key(msg: &MSG) -> bool {
         }
         VK_RETURN | VK_DOWN if on_filter && !ctrl && !alt && !shift => {
             actions::apply_filter_from_edit(false);
-            let has_rows = with_state(|s| !s.filtered_indices.is_empty()).unwrap_or(false);
+            let (has_rows, total) =
+                with_state(|s| (!s.filtered_indices.is_empty(), s.store.profiles.len()))
+                    .unwrap_or((false, 0));
             if has_rows && list_hwnd != 0 {
                 // SAFETY: 一致結果がある場合は一覧へフォーカスを移す。
                 unsafe {
                     SetFocus(list_hwnd);
                 }
+            } else if !has_rows {
+                with_state_mut(|s| {
+                    let msg = if s.is_filter_active() {
+                        format!(
+                            "絞り込み結果: {total} 件中 0 件です。一致するプロファイルはありません。"
+                        )
+                    } else {
+                        "登録されているプロファイルはありません。".to_string()
+                    };
+                    s.set_status(&msg, true);
+                });
             }
             true
         }

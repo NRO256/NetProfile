@@ -178,6 +178,19 @@ fn wait_child_with_timeout(
     }
 }
 
+/// `netsh` のエラー出力が「対象インターフェイスで DHCP がすでに有効」であるか判定する。
+/// 英語 (`DHCP is already enabled`) および日本語の実語順
+/// （例: `DHCP は既にこのインターフェイスで有効になっています。`）の両方に対応する。
+pub fn is_dhcp_already_enabled_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("dhcp is already enabled") {
+        return true;
+    }
+    lower.contains("dhcp")
+        && (detail.contains("既に") || detail.contains("すでに"))
+        && detail.contains("有効")
+}
+
 /// `netsh` のコマンド内容とエラー出力から、一般利用者向けの平易な説明メッセージを組み立てる。
 pub fn format_netsh_error(args: &[String], detail: &str) -> String {
     let action = summarize_netsh_action(args);
@@ -196,10 +209,7 @@ pub fn format_netsh_error(args: &[String], detail: &str) -> String {
         || detail.contains("指定されたインターフェイス")
     {
         "対象のアダプタまたは設定項目が見つかりません。アダプタが取り外されたか無効化されていないか確認し、一覧を更新（F5）してください。"
-    } else if lower.contains("dhcp is already enabled")
-        || detail.contains("DHCP は既に有効")
-        || detail.contains("dhcp はすでに有効")
-    {
+    } else if is_dhcp_already_enabled_error(detail) {
         "このアダプタでは DHCP（自動取得）がすでに有効になっています。"
     } else if lower.contains("object already exists")
         || detail.contains("既に存在します")
@@ -622,5 +632,26 @@ mod tests {
 
         let fallback = format_netsh_error(&args_v6_router_discovery(12, true), "unknown err");
         assert!(fallback.starts_with("IPv6 自動取得設定に失敗しました。"));
+    }
+
+    #[test]
+    fn test_is_dhcp_already_enabled_error_en_and_ja() {
+        assert!(is_dhcp_already_enabled_error(
+            "DHCP is already enabled on this interface."
+        ));
+        assert!(is_dhcp_already_enabled_error(
+            "DHCP は既にこのインターフェイスで有効になっています。"
+        ));
+        assert!(is_dhcp_already_enabled_error(
+            "dhcp はすでにこのインターフェイスで有効です。"
+        ));
+        assert!(!is_dhcp_already_enabled_error("要素が見つかりません。"));
+        assert!(!is_dhcp_already_enabled_error("Access is denied."));
+
+        let formatted = format_netsh_error(
+            &args_v4_dhcp(12),
+            "DHCP は既にこのインターフェイスで有効になっています。",
+        );
+        assert!(formatted.contains("DHCP（自動取得）がすでに有効になっています。"));
     }
 }

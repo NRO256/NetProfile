@@ -250,10 +250,13 @@ fn apply_ipv4<B: NetworkBackend>(
 ) -> Result<(), NetError> {
     match v4.ip_mode {
         Ipv4Mode::Unchanged => {}
-        Ipv4Mode::Dhcp => {
-            backend.run_netsh(&netsh::args_v4_dhcp(if4))?;
-            details.push("IPv4 を DHCP 自動取得へ設定しました。".to_string());
-        }
+        Ipv4Mode::Dhcp => match backend.run_netsh(&netsh::args_v4_dhcp(if4)) {
+            Ok(_) => details.push("IPv4 を DHCP 自動取得へ設定しました。".to_string()),
+            Err(e) if netsh::is_dhcp_already_enabled_error(&e.message) => {
+                details.push("IPv4 はすでに DHCP 自動取得です。".to_string());
+            }
+            Err(e) => return Err(e),
+        },
         Ipv4Mode::Static => {
             let ip = v4
                 .address
@@ -549,5 +552,65 @@ mod tests {
         .unwrap();
         assert!(warnings.is_empty());
         assert_eq!(backend.calls.get(), 2);
+    }
+
+    #[test]
+    fn test_apply_ipv4_dhcp_allows_already_enabled_error() {
+        struct DhcpAlreadyEnabledBackend {
+            err_msg: &'static str,
+        }
+
+        impl NetworkBackend for DhcpAlreadyEnabledBackend {
+            fn list_adapters(
+                &self,
+                _include_all: bool,
+            ) -> Result<Vec<NetworkAdapterInfo>, NetError> {
+                Ok(vec![mock_adapter()])
+            }
+
+            fn run_netsh(&self, args: &[String]) -> Result<String, NetError> {
+                if args.join(" ").contains("ipv4 set address")
+                    && args.iter().any(|a| a == "source=dhcp")
+                {
+                    return Err(NetError::new(self.err_msg));
+                }
+                Ok(String::new())
+            }
+        }
+
+        let profile = NetworkProfile {
+            id: "home_dhcp".into(),
+            name: "自宅 DHCP".into(),
+            preferred_adapter_guid: None,
+            memo: String::new(),
+            ipv4: Ipv4Profile {
+                ip_mode: Ipv4Mode::Dhcp,
+                dns_mode: DnsMode::Auto,
+                ..Default::default()
+            },
+            ipv6: Ipv6Profile::default(),
+        };
+
+        for msg in [
+            "DHCP は既にこのインターフェイスで有効になっています。",
+            "DHCP is already enabled on this interface.",
+        ] {
+            let backend = DhcpAlreadyEnabledBackend { err_msg: msg };
+            let report = apply_profile(
+                &backend,
+                "{12345678-1234-1234-1234-123456789ABC}",
+                &profile,
+                true,
+                |_| {},
+            );
+            assert!(report.success, "failed for message: {msg}");
+            assert!(!report.rolled_back);
+            assert!(
+                report
+                    .details
+                    .iter()
+                    .any(|d| d.contains("IPv4 はすでに DHCP 自動取得です。"))
+            );
+        }
     }
 }

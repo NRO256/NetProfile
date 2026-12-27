@@ -18,7 +18,7 @@ use super::super::ffi::{
     BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, EM_SETSEL, EN_CHANGE, EnableWindow, GetFocus,
     GetKeyState, HFONT, HWND, IDOK, InvalidateRect, LPARAM, LRESULT, NMHDR, SW_HIDE, SW_SHOW,
     SendMessageW, SetFocus, ShowWindow, TCM_GETCURSEL, TCM_SETCURSEL, TCN_SELCHANGE, UpdateWindow,
-    VK_CONTROL, VK_MENU, VK_TAB, WPARAM,
+    VK_CONTROL, VK_MENU, VK_NEXT, VK_PRIOR, VK_TAB, WPARAM,
 };
 use super::super::helpers::{get_window_dpi, get_window_text, set_window_text};
 use super::modal::{
@@ -689,8 +689,8 @@ impl ModalHandler for ProfileEditHandler<'_> {
     }
 
     fn on_keydown(&mut self, dlg: HWND, wparam: WPARAM) -> bool {
-        if wparam == VK_TAB {
-            // SAFETY: Ctrl+Tab / Ctrl+Shift+Tab で IPv4 / IPv6 タブを切り替える。
+        if matches!(wparam, VK_TAB | VK_PRIOR | VK_NEXT) {
+            // SAFETY: Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+PageUp / Ctrl+PageDown で IPv4 / IPv6 タブを切り替える。
             let ctrl = unsafe { GetKeyState(VK_CONTROL) < 0 };
             let alt = unsafe { GetKeyState(VK_MENU) < 0 };
             if ctrl && !alt {

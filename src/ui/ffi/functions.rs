@@ -37,6 +37,9 @@ unsafe extern "system" {
     pub fn GetExitCodeProcess(h_process: HANDLE, lp_exit_code: *mut DWORD) -> BOOL;
     pub fn CloseHandle(h_object: HANDLE) -> BOOL;
     pub fn GetLastError() -> DWORD;
+    pub fn AttachConsole(dw_process_id: DWORD) -> BOOL;
+    pub fn GetStdHandle(n_std_handle: DWORD) -> HANDLE;
+    pub fn GetFileType(h_file: HANDLE) -> DWORD;
 }
 
 #[link(name = "user32")]

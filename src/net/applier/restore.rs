@@ -107,9 +107,15 @@ fn restore_ipv4_ip<B: NetworkBackend>(
 ) -> bool {
     let mut all_ok = true;
     if snap.v4_dhcp {
-        if let Err(e) = backend.run_netsh(&netsh::args_v4_dhcp(if4)) {
-            details.push(format!("IPv4 DHCP 復元失敗: {e}"));
-            all_ok = false;
+        match backend.run_netsh(&netsh::args_v4_dhcp(if4)) {
+            Ok(_) => {}
+            Err(e) if netsh::is_dhcp_already_enabled_error(&e.message) => {
+                details.push("IPv4 はすでに DHCP 自動取得です。".to_string());
+            }
+            Err(e) => {
+                details.push(format!("IPv4 DHCP 復元失敗: {e}"));
+                all_ok = false;
+            }
         }
     } else if let Some((first_ip, first_mask)) = snap.v4_addresses.first().copied() {
         let gw = snap.v4_gateways.first().copied();
@@ -422,5 +428,54 @@ mod tests {
             c.join(" ")
                 .contains("ipv4 add address name=12 gateway=192.168.10.2 gwmetric=2")
         }));
+    }
+
+    #[test]
+    fn test_restore_ipv4_dhcp_allows_already_enabled_error() {
+        struct DhcpAlreadyBackend;
+
+        impl NetworkBackend for DhcpAlreadyBackend {
+            fn list_adapters(
+                &self,
+                _include_all: bool,
+            ) -> Result<Vec<NetworkAdapterInfo>, crate::net::NetError> {
+                Ok(vec![mock_adapter()])
+            }
+
+            fn run_netsh(&self, args: &[String]) -> Result<String, crate::net::NetError> {
+                if args.join(" ").contains("ipv4 set address")
+                    && args.iter().any(|a| a == "source=dhcp")
+                {
+                    return Err(crate::net::NetError::new(
+                        "DHCP は既にこのインターフェイスで有効になっています。",
+                    ));
+                }
+                Ok(String::new())
+            }
+        }
+
+        let snap = SnapshotRecord {
+            adapter_guid: "{12345678-1234-1234-1234-123456789ABC}".into(),
+            adapter_name: "イーサネット".into(),
+            captured_at: "2026-12-27 09:00:00".into(),
+            v4_dhcp: true,
+            v4_addresses: vec![],
+            v4_gateways: vec![],
+            v4_dns_auto: true,
+            v4_dns: vec![],
+            v6_router_discovery: Some(true),
+            v6_addresses: vec![],
+            v6_gateways: vec![],
+            v6_dns_auto: true,
+            v6_dns: vec![],
+        };
+        let report = restore_snapshot(&DhcpAlreadyBackend, &snap, |_| {});
+        assert!(report.success);
+        assert!(
+            report
+                .details
+                .iter()
+                .any(|d| d.contains("IPv4 はすでに DHCP 自動取得です。"))
+        );
     }
 }

@@ -1,5 +1,5 @@
 ======================================================================
-  NetProfile (netprofile.exe / netprofile-apply.exe) v0.5.1
+  NetProfile (netprofile.exe / netprofile-apply.exe) v0.5.2
   作成者: NRO / Antigravity
   ライセンス: MIT License (同梱の LICENSE を参照)
   対象 OS: Windows 10 / Windows 11 (x64)
@@ -23,8 +23,8 @@
     - netprofile.exe（UI 本体・CLI 直接適用）: 標準ユーザー権限
     - netprofile-apply.exe（設定適用ワーカー）: 管理者権限（UAC）
   - 実行ファイル実測サイズ:
-    - netprofile.exe: 725,504 バイト（約 709 KB）
-    - netprofile-apply.exe: 477,696 バイト（約 467 KB）
+    - netprofile.exe: 732,672 バイト（約 716 KB）
+    - netprofile-apply.exe: 478,720 バイト（約 468 KB）
   - 依存ランタイム: なし（CRT 静的リンクにより単体動作）
   - 対応スクリーンリーダー: NVDA、PC-Talker、Windows ナレーター等
   - 任意連携ツール: Windows 標準の netsh.exe（System32 配下）
@@ -79,7 +79,7 @@
   - Ctrl + Z          : 直前の状態へ戻す（選択中アダプタ履歴優先）
   - F5                : アダプタ一覧と現在のネットワーク設定を更新
   - Ctrl + A          : 現在設定欄・絞り込み欄・閲覧画面の全選択
-  - Ctrl + Tab        : 編集ダイアログの IPv4 / IPv6 タブ切替
+  - Ctrl + Tab / PageUp / PageDown: 編集ダイアログの IPv4 / IPv6 タブ切替
   - Alt + 4 / Alt + 6 : 編集ダイアログで IPv4 / IPv6 タブへ直接移動
   - Shift + F10 / Apps: プロファイル一覧のコンテキストメニュー表示
   - Alt + F4          : アプリケーションの終了

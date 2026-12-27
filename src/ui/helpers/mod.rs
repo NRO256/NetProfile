@@ -8,7 +8,10 @@ mod worker;
 
 pub use file_dialog::{browse_open_ini_file, browse_save_ini_file};
 pub use shortcut::{create_desktop_apply_shortcut, resolve_desktop_shortcut_path};
-pub use sound::{play_sound_error, play_sound_success, set_sound_enabled, stop_all_sounds};
+pub use sound::{
+    play_sound_error, play_sound_error_sync, play_sound_success, play_sound_success_sync,
+    set_sound_enabled, stop_all_sounds,
+};
 pub use win32::{
     ask_confirm_default_no, copy_text_to_clipboard, get_window_dpi, get_window_text,
     install_readonly_multiline_tab_subclass, is_elevated_admin, measure_text_width,

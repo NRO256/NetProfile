@@ -18,18 +18,19 @@ use super::ffi::{
     ClientToScreen, DC_HASDEFID, DM_GETDEFID, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK, DefWindowProcW,
     DeleteObject, DestroyMenu, DestroyWindow, DrawTextW, EN_CHANGE, GetClientRect, GetCursorPos,
     GetFocus, GetMonitorInfoW, GetWindowPlacement, GetWindowRect, HWND, InvalidateRect, IsChild,
-    IsWindow, IsWindowEnabled, IsWindowVisible, IsZoomed, KillTimer, LPARAM, LRESULT, LVIF_STATE,
-    LVIR_BOUNDS, LVIS_SELECTED, LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVN_GETDISPINFOW,
-    LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, NM_CUSTOMDRAW, NM_DBLCLK, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, POINT,
-    PostQuitMessage, RECT, SIZE_MINIMIZED, SW_SHOWMAXIMIZED, SWP_NOACTIVATE, SWP_NOZORDER,
-    SelectObject, SendMessageW, SetBkMode, SetFocus, SetTextColor, SetTimer, SetWindowPos,
-    TIMER_FILTER_DEBOUNCE, TIMER_SAVE_CONFIG_DEBOUNCE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT,
-    TrackPopupMenu, UINT, WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED,
-    WM_APP_APPLY_DONE, WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOLORCHANGE, WM_TIMER, WPARAM, WPF_RESTORETOMAXIMIZED,
+    IsIconic, IsWindow, IsWindowEnabled, IsWindowVisible, IsZoomed, KillTimer, LPARAM, LRESULT,
+    LVIF_STATE, LVIR_BOUNDS, LVIS_SELECTED, LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_GETITEMCOUNT,
+    LVM_GETITEMRECT, LVN_GETDISPINFOW, LVN_ITEMCHANGED, MB_ICONWARNING, MINMAXINFO,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow, NM_CUSTOMDRAW,
+    NM_DBLCLK, NMCUSTOMDRAW, NMHDR, NMITEMACTIVATE, NMLISTVIEW, POINT, PostQuitMessage, RECT,
+    SIZE_MINIMIZED, SW_SHOWMAXIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SelectObject, SendMessageW,
+    SetBkMode, SetFocus, SetTextColor, SetTimer, SetWindowPos, TIMER_FILTER_DEBOUNCE,
+    TIMER_SAVE_CONFIG_DEBOUNCE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TRANSPARENT, TrackPopupMenu, UINT,
+    WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP_ADAPTERS_LOADED, WM_APP_APPLY_DONE,
+    WM_APP_APPLY_PROGRESS, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    WM_TIMER, WPARAM, WPF_RESTORETOMAXIMIZED,
 };
 use super::helpers::{scale_dpi, show_message_box, stop_all_sounds, to_wide, unscale_dpi};
 use super::layout::relayout;
@@ -37,7 +38,7 @@ use super::state::{take_app_state, with_state, with_state_mut};
 use super::theme::{
     apply_control_theme, apply_explorer_theme, apply_window_dark_titlebar, cleanup_theme_brushes,
     current_theme_snapshot, handle_theme_ctlcolor, handle_theme_erase_bkgnd,
-    refresh_theme_snapshot,
+    is_relevant_setting_change, refresh_theme_snapshot,
 };
 
 pub unsafe extern "system" fn main_wnd_proc(
@@ -134,9 +135,14 @@ fn handle_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRES
             on_dpi_changed(hwnd, wparam, lparam);
             return 0;
         }
-        WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+        WM_SYSCOLORCHANGE => {
             on_theme_or_setting_changed(hwnd);
             // OS 標準コントロールのシステム色キャッシュ更新のため DefWindowProcW へも委譲する。
+        }
+        WM_SETTINGCHANGE => {
+            if is_relevant_setting_change(lparam) {
+                on_theme_or_setting_changed(hwnd);
+            }
         }
         WM_COMMAND => {
             if on_command(hwnd, wparam, lparam) {
@@ -261,6 +267,12 @@ fn on_theme_or_setting_changed(hwnd: HWND) {
         }
         s.refresh_ui_font();
         relayout(s);
+        if s.hwnd_status != 0 {
+            // SAFETY: ダーク描画サブクラス付きステータスバーの再描画を促す。
+            unsafe {
+                InvalidateRect(s.hwnd_status, std::ptr::null(), 1);
+            }
+        }
     });
     // SAFETY: システム色・テーマ変更後にウィンドウ全体を再描画する。
     unsafe {
@@ -330,7 +342,11 @@ fn on_notify(lparam: LPARAM) -> Option<LRESULT> {
                 }
             }
             NM_DBLCLK => {
-                actions::action_edit_profile();
+                // SAFETY: ListView の NM_DBLCLK は NMITEMACTIVATE ポインタを渡す。
+                let act = unsafe { &*(lparam as *const NMITEMACTIVATE) };
+                if act.i_item >= 0 {
+                    actions::action_edit_profile();
+                }
             }
             _ => {}
         }
@@ -420,7 +436,7 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
         (lparam & 0xFFFF) as i16 as i32,
         ((lparam >> 16) & 0xFFFF) as i16 as i32,
     );
-    // キーボード起動（-1, -1）時は選択行の位置（選択なし時は ListView 中央）に表示する。
+    // キーボード起動（-1, -1）時は選択行を可視化してクライアント領域内へクランプ表示する。
     if x == -1 && y == -1 {
         let mut positioned = false;
         if let Some(idx) = list_row {
@@ -428,12 +444,25 @@ fn on_context_menu(wparam: WPARAM, lparam: LPARAM) -> bool {
                 left: LVIR_BOUNDS,
                 ..Default::default()
             };
-            // SAFETY: 選択行のクライアント矩形を取得しスクリーン座標へ変換する。
+            let mut client_rc = RECT::default();
+            // SAFETY: 選択行をスクロール可視化してからクライアント矩形を取得し、領域内へクランプしてスクリーン座標へ変換する。
             unsafe {
+                SendMessageW(list_hwnd, LVM_ENSUREVISIBLE, idx, 0);
                 if SendMessageW(list_hwnd, LVM_GETITEMRECT, idx, (&raw mut item_rc) as isize) != 0 {
-                    let mut pt = POINT {
-                        x: item_rc.left + 24,
-                        y: (item_rc.top + item_rc.bottom) / 2,
+                    let mut pt = if GetClientRect(list_hwnd, &raw mut client_rc) != 0 {
+                        let min_x = client_rc.left + 4;
+                        let max_x = (client_rc.right - 4).max(min_x);
+                        let min_y = client_rc.top + 4;
+                        let max_y = (client_rc.bottom - 4).max(min_y);
+                        POINT {
+                            x: (item_rc.left + 24).clamp(min_x, max_x),
+                            y: ((item_rc.top + item_rc.bottom) / 2).clamp(min_y, max_y),
+                        }
+                    } else {
+                        POINT {
+                            x: item_rc.left + 24,
+                            y: (item_rc.top + item_rc.bottom) / 2,
+                        }
                     };
                     if ClientToScreen(list_hwnd, &raw mut pt) != 0 {
                         x = pt.x;
@@ -503,8 +532,18 @@ fn on_close(hwnd: HWND) {
                     should_save_as_maximized(is_zoomed, wp.flags, wp.show_cmd);
                 let phys_w = wp.rc_normal_position.right - wp.rc_normal_position.left;
                 let phys_h = wp.rc_normal_position.bottom - wp.rc_normal_position.top;
-                s.config.window_x = Some(wp.rc_normal_position.left);
-                s.config.window_y = Some(wp.rc_normal_position.top);
+                let (screen_x, screen_y) = if IsIconic(hwnd) == 0 && !is_zoomed {
+                    let mut wr = RECT::default();
+                    if GetWindowRect(hwnd, &raw mut wr) != 0 {
+                        (wr.left, wr.top)
+                    } else {
+                        work_area_rect_to_screen_pos(&wp.rc_normal_position)
+                    }
+                } else {
+                    work_area_rect_to_screen_pos(&wp.rc_normal_position)
+                };
+                s.config.window_x = Some(screen_x);
+                s.config.window_y = Some(screen_y);
                 s.config.window_width = unscale_dpi(phys_w, s.dpi).max(780);
                 s.config.window_height = unscale_dpi(phys_h, s.dpi).max(540);
             } else {
@@ -577,6 +616,38 @@ fn should_save_as_maximized(is_zoomed: bool, wp_flags: u32, show_cmd: u32) -> bo
     is_zoomed || show_cmd == SW_SHOWMAXIMIZED as u32 || (wp_flags & WPF_RESTORETOMAXIMIZED) != 0
 }
 
+/// `GetWindowPlacement` が返すワークエリア座標を、対象モニターの `rc_work - rc_monitor` でスクリーン座標へ変換する。
+fn work_area_pos_to_screen_pos(
+    normal_left: i32,
+    normal_top: i32,
+    rc_monitor: RECT,
+    rc_work: RECT,
+) -> (i32, i32) {
+    let offset_x = rc_work.left - rc_monitor.left;
+    let offset_y = rc_work.top - rc_monitor.top;
+    (normal_left + offset_x, normal_top + offset_y)
+}
+
+fn work_area_rect_to_screen_pos(rc_normal: &RECT) -> (i32, i32) {
+    // SAFETY: 最小化時にも通常位置の対象モニターを MonitorFromRect で特定し、ワークエリアオフセットを補正する。
+    unsafe {
+        let hmon = MonitorFromRect(rc_normal as *const RECT, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if hmon != 0 && GetMonitorInfoW(hmon, &raw mut mi) != 0 {
+            return work_area_pos_to_screen_pos(
+                rc_normal.left,
+                rc_normal.top,
+                mi.rc_monitor,
+                mi.rc_work,
+            );
+        }
+    }
+    (rc_normal.left, rc_normal.top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,5 +658,68 @@ mod tests {
         assert!(should_save_as_maximized(true, 0, 3));
         assert!(should_save_as_maximized(false, 0, SW_SHOWMAXIMIZED as u32));
         assert!(should_save_as_maximized(false, WPF_RESTORETOMAXIMIZED, 2));
+    }
+
+    #[test]
+    fn test_work_area_pos_to_screen_pos_compensates_top_and_left_taskbar() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // 下タスクバー（オフセットなし）
+        let work_bottom = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert_eq!(
+            work_area_pos_to_screen_pos(100, 120, mon, work_bottom),
+            (100, 120)
+        );
+
+        // 上タスクバー（高さ 48px）
+        let work_top = RECT {
+            left: 0,
+            top: 48,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(
+            work_area_pos_to_screen_pos(100, 120, mon, work_top),
+            (100, 168)
+        );
+
+        // 左タスクバー（幅 64px）
+        let work_left = RECT {
+            left: 64,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(
+            work_area_pos_to_screen_pos(100, 120, mon, work_left),
+            (164, 120)
+        );
+
+        // 負座標サブモニターでの左タスクバー（幅 64px）
+        let mon_neg = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let work_neg_left = RECT {
+            left: -1856,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        assert_eq!(
+            work_area_pos_to_screen_pos(-1800, 80, mon_neg, work_neg_left),
+            (-1736, 80)
+        );
     }
 }

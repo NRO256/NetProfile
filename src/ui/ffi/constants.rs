@@ -72,7 +72,6 @@ pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_GETFONT: UINT = 0x0031;
 pub const WM_NOTIFY: UINT = 0x004E;
 pub const WM_CONTEXTMENU: UINT = 0x007B;
-pub const WM_SETICON: UINT = 0x0080;
 pub const WM_NCDESTROY: UINT = 0x0082;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_CHAR: UINT = 0x0102;
@@ -159,7 +158,10 @@ pub const DM_GETDEFID: UINT = 0x0400;
 pub const DC_HASDEFID: usize = 0x534B;
 
 pub const SB_SETPARTS: UINT = 0x0404;
+pub const SB_GETPARTS: UINT = 0x0406;
 pub const SB_SETTEXTW: UINT = 0x040B;
+pub const SB_GETTEXTLENGTHW: UINT = 0x040C;
+pub const SB_GETTEXTW: UINT = 0x040D;
 
 // --- キー・ダイアログ・メニュー ---
 pub const VK_TAB: usize = 0x09;
@@ -168,6 +170,8 @@ pub const VK_SHIFT: i32 = 0x10;
 pub const VK_CONTROL: i32 = 0x11;
 pub const VK_MENU: i32 = 0x12;
 pub const VK_ESCAPE: usize = 0x1B;
+pub const VK_PRIOR: usize = 0x21;
+pub const VK_NEXT: usize = 0x22;
 pub const VK_UP: usize = 0x26;
 pub const VK_DOWN: usize = 0x28;
 pub const VK_DELETE: usize = 0x2E;
@@ -212,16 +216,17 @@ pub const COLOR_WINDOWTEXT: i32 = 8;
 pub const COLOR_BTNFACE: i32 = 15;
 pub const COLOR_GRAYTEXT: i32 = 17;
 pub const TRANSPARENT: i32 = 1;
+pub const DT_LEFT: UINT = 0x0000;
 pub const DT_CENTER: UINT = 0x0001;
 pub const DT_VCENTER: UINT = 0x0004;
 pub const DT_WORDBREAK: UINT = 0x0010;
 pub const DT_SINGLELINE: UINT = 0x0020;
 pub const DT_NOPREFIX: UINT = 0x0800;
+pub const DT_END_ELLIPSIS: UINT = 0x8000;
 pub const PS_SOLID: i32 = 0;
-pub const ICON_SMALL: usize = 0;
-pub const ICON_BIG: usize = 1;
 pub const IMAGE_ICON: UINT = 1;
 pub const LR_DEFAULTCOLOR: UINT = 0x0000;
+pub const LR_SHARED: UINT = 0x8000;
 pub const SM_CXICON: i32 = 11;
 pub const SM_CYICON: i32 = 12;
 pub const SM_CXSMICON: i32 = 49;
@@ -257,11 +262,16 @@ pub const WAIT_TIMEOUT: DWORD = 0x0000_0102;
 pub const ERROR_ALREADY_EXISTS: DWORD = 183;
 pub const ERROR_CANCELLED: DWORD = 1223;
 
-#[allow(dead_code)]
 pub const SND_SYNC: DWORD = 0x0000_0000;
 pub const SND_ASYNC: DWORD = 0x0000_0001;
 pub const SND_NODEFAULT: DWORD = 0x0000_0002;
 pub const SND_MEMORY: DWORD = 0x0000_0004;
+
+pub const ATTACH_PARENT_PROCESS: DWORD = u32::MAX;
+pub const STD_OUTPUT_HANDLE: DWORD = (-11i32) as DWORD;
+pub const STD_ERROR_HANDLE: DWORD = (-12i32) as DWORD;
+pub const FILE_TYPE_DISK: DWORD = 0x0001;
+pub const FILE_TYPE_PIPE: DWORD = 0x0003;
 
 pub const OFN_OVERWRITEPROMPT: DWORD = 0x0000_0002;
 pub const OFN_NOCHANGEDIR: DWORD = 0x0000_0008;

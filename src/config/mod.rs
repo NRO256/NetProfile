@@ -16,6 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
@@ -23,6 +24,11 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
+const MOVE_RETRY_MAX_ATTEMPTS: usize = 3;
+const MOVE_RETRY_DELAY_MS: u64 = 20;
 const ERROR_LOG_MAX_BYTES: u64 = 256 * 1024;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -122,6 +128,39 @@ pub fn resolve_data_dir_cached() -> &'static Path {
         .as_path()
 }
 
+fn is_retryable_move_error(raw_os_error: Option<i32>) -> bool {
+    matches!(
+        raw_os_error,
+        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED)
+    )
+}
+
+fn retry_on_sharing_violation<F>(
+    max_attempts: usize,
+    delay: Duration,
+    mut op: F,
+) -> Result<(), std::io::Error>
+where
+    F: FnMut() -> Result<(), std::io::Error>,
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if attempt + 1 < attempts && is_retryable_move_error(err.raw_os_error()) {
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+    unreachable!()
+}
+
 fn move_file_replace(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -136,18 +175,26 @@ fn move_file_replace(src: &Path, dst: &Path) -> Result<(), String> {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        // SAFETY: 両引数は NUL 終端済みの有効な UTF-16 パス。
-        let ok = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(format!("ファイルの原子的置換に失敗しました: {err}"));
-        }
+        retry_on_sharing_violation(
+            MOVE_RETRY_MAX_ATTEMPTS,
+            Duration::from_millis(MOVE_RETRY_DELAY_MS),
+            || {
+                // SAFETY: 両引数は NUL 終端済みの有効な UTF-16 パス。
+                let ok = unsafe {
+                    MoveFileExW(
+                        src_w.as_ptr(),
+                        dst_w.as_ptr(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                    )
+                };
+                if ok != 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            },
+        )
+        .map_err(|err| format!("ファイルの原子的置換に失敗しました: {err}"))?;
     }
     #[cfg(not(windows))]
     {
@@ -209,25 +256,31 @@ pub fn atomic_write_file(dest: &Path, content: &[u8]) -> Result<(), String> {
 }
 
 /// エラーログをデータディレクトリへ追記する（リパースポイント非追従・キャッシュ済パス使用・256KiBローテーション）。
+/// データディレクトリへ書き込めない場合は `std::env::temp_dir()` へフォールバックする。
 pub fn write_error_log(message: &str) {
     let dir = resolve_data_dir_cached();
-    write_error_log_to_dir(dir, message, ERROR_LOG_MAX_BYTES);
+    if !write_error_log_to_dir(dir, message, ERROR_LOG_MAX_BYTES) {
+        let temp = std::env::temp_dir();
+        if temp != dir {
+            let _ = write_error_log_to_dir(&temp, message, ERROR_LOG_MAX_BYTES);
+        }
+    }
 }
 
-fn write_error_log_to_dir(dir: &Path, message: &str, max_bytes: u64) {
+fn write_error_log_to_dir(dir: &Path, message: &str, max_bytes: u64) -> bool {
     let path = dir.join("netprofile_error.log");
     if has_reparse_point_in_ancestors(&path) {
-        return;
+        return false;
     }
     if let Ok(meta) = fs::symlink_metadata(&path)
         && meta.len() > max_bytes
     {
         let bak = dir.join("netprofile_error.log.bak");
         if has_reparse_point_in_ancestors(&bak) {
-            return;
+            return false;
         }
         if move_file_replace(&path, &bak).is_err() {
-            return;
+            return false;
         }
     }
     let mut opts = OpenOptions::new();
@@ -239,8 +292,9 @@ fn write_error_log_to_dir(dir: &Path, message: &str, max_bytes: u64) {
     }
     if let Ok(mut f) = opts.open(&path) {
         let ts = crate::net::applier::format_current_local_timestamp();
-        let _ = writeln!(f, "[{ts}] {message}");
+        return writeln!(f, "[{ts}] {message}").is_ok();
     }
+    false
 }
 
 #[cfg(test)]
@@ -269,5 +323,47 @@ mod tests {
         assert!(!content2.contains("first error message"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_retry_on_sharing_violation_retries_up_to_limit() {
+        let mut calls = 0usize;
+        let ok_res = retry_on_sharing_violation(3, Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(ok_res.is_ok());
+        assert_eq!(calls, 3);
+
+        // 非リトライエラー（例: ERROR_FILE_NOT_FOUND = 2）は 1 回で即時終了
+        let mut non_retry_calls = 0usize;
+        let non_retry_res = retry_on_sharing_violation(3, Duration::ZERO, || {
+            non_retry_calls += 1;
+            Err(std::io::Error::from_raw_os_error(2))
+        });
+        assert!(non_retry_res.is_err());
+        assert_eq!(non_retry_calls, 1);
+
+        // 上限超過時は失敗を返す
+        let mut exhaust_calls = 0usize;
+        let exhaust_res = retry_on_sharing_violation(3, Duration::ZERO, || {
+            exhaust_calls += 1;
+            Err(std::io::Error::from_raw_os_error(ERROR_LOCK_VIOLATION))
+        });
+        assert!(exhaust_res.is_err());
+        assert_eq!(exhaust_calls, 3);
+    }
+
+    #[test]
+    fn test_write_error_log_to_dir_returns_false_for_missing_dir() {
+        let missing = std::env::temp_dir().join(format!(
+            "netprofile_missing_dir_{}\\nested",
+            std::process::id()
+        ));
+        assert!(!write_error_log_to_dir(&missing, "cannot write", 256));
     }
 }

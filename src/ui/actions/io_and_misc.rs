@@ -398,7 +398,7 @@ pub fn action_show_shortcuts() {
 - Alt+F4: 終了\r\n\
 \r\n\
 [プロファイル編集ダイアログのショートカット]\r\n\
-- Ctrl+Tab / Ctrl+Shift+Tab: IPv4 設定／IPv6 設定タブを切替\r\n\
+- Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+PageUp / Ctrl+PageDown: IPv4 設定／IPv6 設定タブを切替\r\n\
 - Alt+4 / Alt+6: IPv4／IPv6 設定タブへ移動してモード欄へフォーカス\r\n\
 - Alt+G: 現在のアダプタ設定を編集欄へ取り込み\r\n\
 - Ctrl+A (入力欄フォーカス時): 入力内容を全選択\r\n\

@@ -11,7 +11,7 @@ use super::super::ffi::{
     GWLP_USERDATA, GetClassNameW, GetFocus, GetKeyState, GetMessageW, GetModuleHandleW,
     GetMonitorInfoW, GetParent, GetWindowLongPtrW, GetWindowRect, HFONT, HWND, IDC_ARROW, IDCANCEL,
     IDOK, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, InvalidateRect,
-    IsDialogMessageW, IsWindow, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
+    IsDialogMessageW, IsWindow, IsWindowEnabled, LPARAM, LRESULT, LoadCursorW, MB_ICONWARNING,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MSG, MonitorFromWindow, MoveWindow, POINT,
     PostQuitMessage, RECT, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, ScreenToClient,
     SendMessageW, SetFocus, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -26,8 +26,8 @@ use super::super::helpers::{
     ask_confirm_default_no, get_window_dpi, scale_dpi, show_message_box, to_wide,
 };
 use super::super::theme::{
-    apply_control_theme, apply_groupbox_theme, apply_window_dark_titlebar, apply_window_icons,
-    create_ui_font, handle_theme_ctlcolor, handle_theme_erase_bkgnd, load_app_icons,
+    apply_control_theme, apply_groupbox_theme, apply_window_dark_titlebar, create_ui_font,
+    handle_theme_ctlcolor_ex, handle_theme_erase_bkgnd, is_relevant_setting_change, load_app_icons,
     refresh_theme_snapshot,
 };
 
@@ -227,9 +227,15 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
                 }
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-                let is_ro_edit = msg == WM_CTLCOLORSTATIC
+                let is_edit_ctrl = msg == WM_CTLCOLORSTATIC
                     && get_window_class_name(lparam).eq_ignore_ascii_case("Edit");
-                if let Some(r) = handle_theme_ctlcolor(msg, wparam, is_ro_edit) {
+                let is_disabled_edit = is_edit_ctrl && IsWindowEnabled(lparam) == 0;
+                if let Some(r) = handle_theme_ctlcolor_ex(
+                    msg,
+                    wparam,
+                    is_edit_ctrl && !is_disabled_edit,
+                    is_disabled_edit,
+                ) {
                     return r;
                 }
             }
@@ -274,11 +280,19 @@ fn handle_modal_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -
                 }
                 return 0;
             }
-            WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+            WM_SYSCOLORCHANGE => {
                 refresh_theme_snapshot();
                 apply_window_dark_titlebar(hwnd);
                 EnumChildWindows(hwnd, Some(reapply_child_theme_enum_proc), hwnd);
                 InvalidateRect(hwnd, std::ptr::null(), 1);
+            }
+            WM_SETTINGCHANGE => {
+                if is_relevant_setting_change(lparam) {
+                    refresh_theme_snapshot();
+                    apply_window_dark_titlebar(hwnd);
+                    EnumChildWindows(hwnd, Some(reapply_child_theme_enum_proc), hwnd);
+                    InvalidateRect(hwnd, std::ptr::null(), 1);
+                }
             }
             WM_CLOSE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalBox<'_>;
@@ -410,7 +424,6 @@ pub(super) fn create_modal_window(
         );
         if hwnd != 0 {
             apply_window_dark_titlebar(hwnd);
-            apply_window_icons(hwnd);
         }
         hwnd
     }
